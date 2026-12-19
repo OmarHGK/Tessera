@@ -1,0 +1,104 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    border-color: var(--border-subtle);
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--surface-app);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    user-select: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable='true'] {
+    user-select: text;
+    font-family: inherit;
+    color: inherit;
+  }
+
+  button,
+  select,
+  input {
+    font-family: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+
+  /* Subtle technical scrollbars */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-default);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong);
+  }
+}
+
+/* Desktop frameless window drag regions */
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Tabular numbers for zoom indicators, coordinates, dimensions, and shortcuts */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Surface helpers aligned with Tessera tokens */
+.tessera-float {
+  background-color: var(--surface-float);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-md);
+}
+
+.tessera-panel {
+  background-color: var(--surface-panel);
+  border-color: var(--border-subtle);
+}
+
+/* Canvas viewport strictly blocks browser touch gestures so PointerEvents own ink & pan/zoom */
+.tessera-canvas-surface {
+  touch-action: none;
+  overscroll-behavior: none;
+}
