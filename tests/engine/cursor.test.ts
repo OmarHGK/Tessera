@@ -162,10 +162,14 @@ describe('Transparent Hollow-Circle Canvas Cursor', () => {
         expect(parsed.hotspotY).toBe(parsed.height / 2);
         // No clipping at SVG viewport boundary
         expect(c.r + c.strokeWidth / 2).toBeLessThan(parsed.width / 2);
+        // Clear unobstructed transparent hole remains visible inside the halo
+        expect(c.r - c.strokeWidth / 2).toBeGreaterThanOrEqual(2);
       }
 
       // Halo and ring use opposing colors for readability over any stroke or shape
       expect(parsed.circles[0].stroke).not.toBe(parsed.circles[1].stroke);
+      expect(parsed.circles[0].strokeWidth).toBe(1.9);
+      expect(parsed.circles[1].strokeWidth).toBe(1.05);
     }
   });
 
@@ -186,12 +190,24 @@ describe('Transparent Hollow-Circle Canvas Cursor', () => {
     expect(darkParsed.circles[1].stroke).toBe('#F8FAFC');
   });
 
-  it('gently reflects stroke width for ink tools while clamping cleanly within usable bounds', () => {
+  it('gently reflects stroke width for ink tools while clamping cleanly within compact bounds', () => {
     const fine = parseHollowSvgCursor(
       getCursorForTool('mechanical-pencil', false, false, { strokeSize: 1.4 }),
     );
+    const ballpoint = parseHollowSvgCursor(
+      getCursorForTool('ballpoint', false, false, { strokeSize: 2.2 }),
+    );
+    const pencil = parseHollowSvgCursor(
+      getCursorForTool('pencil', false, false, { strokeSize: 2.8 }),
+    );
+    const fountain = parseHollowSvgCursor(
+      getCursorForTool('fountain', false, false, { strokeSize: 3.6 }),
+    );
     const marker = parseHollowSvgCursor(
       getCursorForTool('marker', false, false, { strokeSize: 7.5 }),
+    );
+    const brush = parseHollowSvgCursor(
+      getCursorForTool('brush', false, false, { strokeSize: 8.5 }),
     );
     const highlighter = parseHollowSvgCursor(
       getCursorForTool('highlighter', false, false, { strokeSize: 20 }),
@@ -199,19 +215,48 @@ describe('Transparent Hollow-Circle Canvas Cursor', () => {
     const extremeSmall = parseHollowSvgCursor(createHollowCircleCursor(2, false));
     const extremeLarge = parseHollowSvgCursor(createHollowCircleCursor(120, false));
 
+    // Everyday ink tools stay compact (7-8px diameter => 3.5-4px radius)
+    expect(fine.circles[1].r).toBe(3.5);
+    expect(ballpoint.circles[1].r).toBe(3.5);
+    expect(pencil.circles[1].r).toBe(4);
+    expect(fountain.circles[1].r).toBe(4);
+    expect(marker.circles[1].r).toBe(4.5);
+    expect(brush.circles[1].r).toBe(5);
+    expect(highlighter.circles[1].r).toBe(7);
+
     expect(fine.circles[1].r).toBeLessThan(marker.circles[1].r);
     expect(marker.circles[1].r).toBeLessThan(highlighter.circles[1].r);
 
-    // Clamped bounds (10px-26px diameter => 5..13px radius, SVG <= 32px)
-    expect(extremeSmall.circles[1].r).toBe(5);
-    expect(extremeLarge.circles[1].r).toBe(13);
-    expect(extremeLarge.width).toBeLessThanOrEqual(32);
+    // Exact centered hotspots for compact viewports
+    expect(ballpoint.hotspotX).toBe(6);
+    expect(ballpoint.hotspotY).toBe(6);
+    expect(ballpoint.width).toBe(12);
+    expect(marker.hotspotX).toBe(7);
+    expect(marker.hotspotY).toBe(7);
+    expect(marker.width).toBe(14);
+    expect(highlighter.hotspotX).toBe(9);
+    expect(highlighter.hotspotY).toBe(9);
+    expect(highlighter.width).toBe(18);
 
-    // Non-ink drawing tools keep a uniform refined 14px (r = 7) transparent circle
+    // Clamped bounds (6px-14px diameter => 3..7px radius, SVG <= 18px)
+    expect(extremeSmall.circles[1].r).toBe(3);
+    expect(extremeSmall.hotspotX).toBe(5);
+    expect(extremeSmall.hotspotY).toBe(5);
+    expect(extremeSmall.width).toBe(10);
+    expect(extremeLarge.circles[1].r).toBe(7);
+    expect(extremeLarge.hotspotX).toBe(9);
+    expect(extremeLarge.hotspotY).toBe(9);
+    expect(extremeLarge.width).toBe(18);
+
+    // Non-ink drawing tools keep a uniform refined 8px (r = 4) transparent circle
     const shapeCursor = parseHollowSvgCursor(getCursorForTool('shape', false, false));
     const lassoCursor = parseHollowSvgCursor(getCursorForTool('lasso', false, false));
-    expect(shapeCursor.circles[1].r).toBe(7);
-    expect(lassoCursor.circles[1].r).toBe(7);
+    expect(shapeCursor.circles[1].r).toBe(4);
+    expect(shapeCursor.hotspotX).toBe(6);
+    expect(shapeCursor.hotspotY).toBe(6);
+    expect(lassoCursor.circles[1].r).toBe(4);
+    expect(lassoCursor.hotspotX).toBe(6);
+    expect(lassoCursor.hotspotY).toBe(6);
   });
 });
 
@@ -265,6 +310,9 @@ describe('CanvasViewport Cursor Integration', () => {
 
     const initialParsed = parseHollowSvgCursor(viewport.style.cursor);
     expect(initialParsed.circles[1].stroke).toBe('#0F172A');
+    expect(initialParsed.circles[1].r).toBe(3.5);
+    expect(initialParsed.hotspotX).toBe(6);
+    expect(initialParsed.hotspotY).toBe(6);
 
     // Switch background to Dark Blueprint via controller -> cursor adapts to light ring
     act(() => {
@@ -286,9 +334,12 @@ describe('CanvasViewport Cursor Integration', () => {
     renderViewport({ ...DEFAULT_TOOL_STATE, activeTool: 'eraser' });
     expect(viewport.style.cursor).toBe('none');
 
-    // Switch to highlighter -> larger transparent hollow circle
+    // Switch to highlighter -> larger transparent hollow circle (14px cap)
     renderViewport({ ...DEFAULT_TOOL_STATE, activeTool: 'highlighter' });
     const hlParsed = parseHollowSvgCursor(viewport.style.cursor);
+    expect(hlParsed.circles[1].r).toBe(7);
+    expect(hlParsed.hotspotX).toBe(9);
+    expect(hlParsed.hotspotY).toBe(9);
     expect(hlParsed.circles[1].r).toBeGreaterThan(initialParsed.circles[1].r);
   });
 });

@@ -242,10 +242,10 @@ export interface ToolCursorOptions {
   strokeSize?: number;
 }
 
-const DEFAULT_HOLLOW_CURSOR_DIAMETER = 14;
-const MIN_HOLLOW_CURSOR_DIAMETER = 10;
-const MIN_INK_CURSOR_DIAMETER = 12;
-const MAX_HOLLOW_CURSOR_DIAMETER = 26;
+const DEFAULT_HOLLOW_CURSOR_DIAMETER = 8;
+const MIN_HOLLOW_CURSOR_DIAMETER = 6;
+const MIN_INK_CURSOR_DIAMETER = 7;
+const MAX_HOLLOW_CURSOR_DIAMETER = 14;
 const hollowCursorCache = new Map<string, string>();
 
 /**
@@ -272,7 +272,7 @@ export function createHollowCircleCursor(
 
   const radius = clampedDiameter / 2;
   // Even SVG canvas <= 32px guarantees exact integer hotspot (center, center) == (cx, cy)
-  const center = Math.min(16, Math.ceil(radius + 2.5));
+  const center = Math.min(16, Math.ceil(radius + 2));
   const svgSize = center * 2;
   const safeRadius = Math.min(radius, center - 2);
 
@@ -286,8 +286,8 @@ export function createHollowCircleCursor(
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${svgSize}" height="${svgSize}" viewBox="0 0 ${svgSize} ${svgSize}">` +
-    `<circle cx="${center}" cy="${center}" r="${safeRadius}" fill="none" stroke="${haloColor}" stroke-opacity="${haloOpacity}" stroke-width="2.6"/>` +
-    `<circle cx="${center}" cy="${center}" r="${safeRadius}" fill="none" stroke="${ringColor}" stroke-opacity="${ringOpacity}" stroke-width="1.3"/>` +
+    `<circle cx="${center}" cy="${center}" r="${safeRadius}" fill="none" stroke="${haloColor}" stroke-opacity="${haloOpacity}" stroke-width="1.9"/>` +
+    `<circle cx="${center}" cy="${center}" r="${safeRadius}" fill="none" stroke="${ringColor}" stroke-opacity="${ringOpacity}" stroke-width="1.05"/>` +
     `</svg>`;
 
   const cursor = `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${center} ${center}, auto`;
@@ -319,10 +319,11 @@ export function getCursorForTool(
     options.strokeSize > 0
   ) {
     diameter = Math.round(
-      Math.min(
-        MAX_HOLLOW_CURSOR_DIAMETER,
-        Math.max(MIN_INK_CURSOR_DIAMETER, 11 + options.strokeSize * 0.7),
-      ),
+      MIN_INK_CURSOR_DIAMETER +
+        Math.min(
+          MAX_HOLLOW_CURSOR_DIAMETER - MIN_INK_CURSOR_DIAMETER,
+          Math.max(0, options.strokeSize - 1) * 0.35,
+        ),
     );
   }
 
