@@ -24,7 +24,7 @@ import {
   type Point,
 } from '../types/document';
 import { DEFAULT_APP_SETTINGS } from '../types/settings';
-import { isInkTool } from '../types/tools';
+import { isInkTool, type ToolId, type ToolState } from '../types/tools';
 import { createId } from '../utils/documentFactory';
 import { renderBackgroundToCanvas } from './backgroundRenderer';
 import {
@@ -89,6 +89,7 @@ import { AssetImageCache } from './renderers/assetCache';
 import { renderBoardToCanvas } from './renderers/objectRenderer';
 import { SpatialIndex } from './spatialIndex';
 import { createInkObjectFromPoints } from './strokes/outlineBuilder';
+import { isDarkColor } from './strokes/strokeRenderer';
 import type {
   AnchorPortPosition,
   CanvasCommand,
@@ -234,17 +235,109 @@ function getCanvas2D(
   return canvas.getContext('2d');
 }
 
-function getCursorForTool(
+export interface ToolCursorOptions {
+  /** Board background CSS color for light/dark contrast adaptation. */
+  backgroundColor?: string;
+  /** Active ink tool stroke size in world pixels (gently reflected in ring diameter). */
+  strokeSize?: number;
+}
+
+const DEFAULT_HOLLOW_CURSOR_DIAMETER = 14;
+const MIN_HOLLOW_CURSOR_DIAMETER = 10;
+const MIN_INK_CURSOR_DIAMETER = 12;
+const MAX_HOLLOW_CURSOR_DIAMETER = 26;
+const hollowCursorCache = new Map<string, string>();
+
+/**
+ * Generates a zero-latency hardware SVG cursor displaying a crisp, completely
+ * transparent hollow circle ("empty ball") with dual-contrast readability so
+ * it stays sharp on both light paper and dark blueprint canvases.
+ */
+export function createHollowCircleCursor(
+  diameterPx: number = DEFAULT_HOLLOW_CURSOR_DIAMETER,
+  darkSurface: boolean = false,
+): string {
+  const clampedDiameter = Math.round(
+    Math.min(
+      MAX_HOLLOW_CURSOR_DIAMETER,
+      Math.max(
+        MIN_HOLLOW_CURSOR_DIAMETER,
+        Number.isFinite(diameterPx) ? diameterPx : DEFAULT_HOLLOW_CURSOR_DIAMETER,
+      ),
+    ),
+  );
+  const cacheKey = `${clampedDiameter}:${darkSurface ? 'dark' : 'light'}`;
+  const cached = hollowCursorCache.get(cacheKey);
+  if (cached) return cached;
+
+  const radius = clampedDiameter / 2;
+  // Even SVG canvas <= 32px guarantees exact integer hotspot (center, center) == (cx, cy)
+  const center = Math.min(16, Math.ceil(radius + 2.5));
+  const svgSize = center * 2;
+  const safeRadius = Math.min(radius, center - 2);
+
+  // Adaptive dual-contrast ring with completely transparent interior (fill="none"):
+  // - Light surfaces: crisp dark slate ring backed by a subtle white halo
+  // - Dark surfaces: crisp alabaster ring backed by a subtle dark slate halo
+  const haloColor = darkSurface ? '#0F172A' : '#FFFFFF';
+  const haloOpacity = darkSurface ? '0.72' : '0.88';
+  const ringColor = darkSurface ? '#F8FAFC' : '#0F172A';
+  const ringOpacity = darkSurface ? '0.92' : '0.84';
+
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${svgSize}" height="${svgSize}" viewBox="0 0 ${svgSize} ${svgSize}">` +
+    `<circle cx="${center}" cy="${center}" r="${safeRadius}" fill="none" stroke="${haloColor}" stroke-opacity="${haloOpacity}" stroke-width="2.6"/>` +
+    `<circle cx="${center}" cy="${center}" r="${safeRadius}" fill="none" stroke="${ringColor}" stroke-opacity="${ringOpacity}" stroke-width="1.3"/>` +
+    `</svg>`;
+
+  const cursor = `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${center} ${center}, auto`;
+  hollowCursorCache.set(cacheKey, cursor);
+  return cursor;
+}
+
+export function getCursorForTool(
   tool: string,
   spacePressed: boolean,
   isPanning: boolean,
+  options?: ToolCursorOptions,
 ): string {
   if (isPanning) return 'grabbing';
   if (spacePressed || tool === 'hand') return 'grab';
   if (tool === 'select') return 'default';
   if (tool === 'text') return 'text';
   if (tool === 'eraser') return 'none';
-  return 'crosshair';
+
+  const darkSurface = options?.backgroundColor
+    ? isDarkColor(options.backgroundColor)
+    : false;
+
+  let diameter = DEFAULT_HOLLOW_CURSOR_DIAMETER;
+  if (
+    isInkTool(tool as ToolId) &&
+    typeof options?.strokeSize === 'number' &&
+    Number.isFinite(options.strokeSize) &&
+    options.strokeSize > 0
+  ) {
+    diameter = Math.round(
+      Math.min(
+        MAX_HOLLOW_CURSOR_DIAMETER,
+        Math.max(MIN_INK_CURSOR_DIAMETER, 11 + options.strokeSize * 0.7),
+      ),
+    );
+  }
+
+  return createHollowCircleCursor(diameter, darkSurface);
+}
+
+function getToolCursorOptions(
+  toolState: ToolState,
+  backgroundColor: string,
+): ToolCursorOptions {
+  const activeTool = toolState.activeTool;
+  return {
+    backgroundColor,
+    strokeSize: isInkTool(activeTool) ? toolState.pens[activeTool]?.size : undefined,
+  };
 }
 
 export const CanvasViewport = React.forwardRef<
@@ -324,7 +417,26 @@ export const CanvasViewport = React.forwardRef<
   inlineEditRef.current = inlineEdit;
 
   const [cursorStyle, setCursorStyle] = React.useState<string>(() =>
-    getCursorForTool(toolState.activeTool, false, false),
+    getCursorForTool(
+      toolState.activeTool,
+      false,
+      false,
+      getToolCursorOptions(toolState, propDocument.background.backgroundColor),
+    ),
+  );
+
+  const syncCursor = React.useCallback(
+    (rt: EngineRuntime, ts: ToolState = toolStateRef.current) => {
+      setCursorStyle(
+        getCursorForTool(
+          ts.activeTool,
+          rt.spacePressed,
+          rt.interaction.kind === 'pan',
+          getToolCursorOptions(ts, rt.doc.background.backgroundColor),
+        ),
+      );
+    },
+    [],
   );
 
   // Mutable engine runtime state
@@ -605,13 +717,16 @@ export const CanvasViewport = React.forwardRef<
         scene: true,
         overlay: true,
       });
+      if (options?.refreshBg) {
+        syncCursor(rt);
+      }
       emitHistory();
       callbacksRef.current.onDocumentChange?.(nextDoc, {
         dirty: true,
         commandLabel: command.label,
       });
     },
-    [emitHistory, scheduleRender],
+    [emitHistory, scheduleRender, syncCursor],
   );
 
   // -------------------------------------------------------------------------
@@ -732,16 +847,15 @@ export const CanvasViewport = React.forwardRef<
     }
   }, [controlledSelectedIds, setSelectionInternal]);
 
+  const activePenSize = isInkTool(toolState.activeTool)
+    ? toolState.pens[toolState.activeTool]?.size
+    : undefined;
+  const boardBackgroundColor = propDocument.background.backgroundColor;
+
   React.useEffect(() => {
     const rt = runtimeRef.current;
     if (!rt) return;
-    setCursorStyle(
-      getCursorForTool(
-        toolState.activeTool,
-        rt.spacePressed,
-        rt.interaction.kind === 'pan',
-      ),
-    );
+    syncCursor(rt);
     if (toolState.activeTool !== 'eraser' && rt.eraserCursorWorld) {
       rt.eraserCursorWorld = null;
       scheduleRender({ overlay: true });
@@ -751,7 +865,7 @@ export const CanvasViewport = React.forwardRef<
       rt.snappedPort = null;
       scheduleRender({ overlay: true });
     }
-  }, [toolState.activeTool, scheduleRender]);
+  }, [toolState.activeTool, activePenSize, boardBackgroundColor, scheduleRender, syncCursor]);
 
   // Subscribe to async image asset loads to redraw automatically
   React.useEffect(() => {
@@ -804,19 +918,13 @@ export const CanvasViewport = React.forwardRef<
           return;
         }
         rt.spacePressed = true;
-        setCursorStyle(getCursorForTool(toolStateRef.current.activeTool, true, false));
+        syncCursor(rt);
       }
     };
     const onKeyUp = (e: KeyboardEvent): void => {
       if (e.code === 'Space') {
         rt.spacePressed = false;
-        setCursorStyle(
-          getCursorForTool(
-            toolStateRef.current.activeTool,
-            false,
-            rt.interaction.kind === 'pan',
-          ),
-        );
+        syncCursor(rt);
       }
     };
 
@@ -833,7 +941,7 @@ export const CanvasViewport = React.forwardRef<
         rt.rafId = null;
       }
     };
-  }, [scheduleRender]);
+  }, [scheduleRender, syncCursor]);
 
   // -------------------------------------------------------------------------
   // Imperative CanvasController API
@@ -965,6 +1073,7 @@ export const CanvasViewport = React.forwardRef<
           true,
         );
         scheduleRender({ bg: bgChanged, scene: true, overlay: true });
+        if (bgChanged) syncCursor(rt);
         emitHistory();
         callbacksRef.current.onDocumentChange?.(nextDoc, {
           dirty: true,
@@ -988,6 +1097,7 @@ export const CanvasViewport = React.forwardRef<
           true,
         );
         scheduleRender({ bg: bgChanged, scene: true, overlay: true });
+        if (bgChanged) syncCursor(rt);
         emitHistory();
         callbacksRef.current.onDocumentChange?.(nextDoc, {
           dirty: true,
@@ -1392,6 +1502,7 @@ export const CanvasViewport = React.forwardRef<
     scheduleRender,
     setCameraInternal,
     setSelectionInternal,
+    syncCursor,
   ]);
 
   React.useImperativeHandle(ref, () => controller, [controller]);
@@ -2304,7 +2415,7 @@ export const CanvasViewport = React.forwardRef<
     rt.snapGuides = [];
 
     if (mode.kind === 'pan') {
-      setCursorStyle(getCursorForTool(ts.activeTool, rt.spacePressed, false));
+      syncCursor(rt, ts);
       setCameraInternal(rt.camera, true);
       return;
     }

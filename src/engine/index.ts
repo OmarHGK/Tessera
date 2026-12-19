@@ -174,4 +174,9 @@ export {
 export { CommandHistory } from './history/CommandHistory';
 
 // 3-Layer Infinite Canvas Viewport Component
-export { CanvasViewport } from './CanvasViewport';
+export type { ToolCursorOptions } from './CanvasViewport';
+export {
+  CanvasViewport,
+  createHollowCircleCursor,
+  getCursorForTool,
+} from './CanvasViewport';

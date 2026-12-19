@@ -159,7 +159,7 @@ export function Minimap() {
       <canvas
         ref={canvasRef}
         style={{ width: MINIMAP_W, height: MINIMAP_H }}
-        className="block cursor-crosshair touch-none"
+        className="block cursor-grab touch-none active:cursor-grabbing"
         onPointerDown={(e) => {
           try {
             e.currentTarget.setPointerCapture?.(e.pointerId);

@@ -222,6 +222,12 @@ async function run() {
         .filter((f) => f.status === 'loaded')
         .map((f) => f.family);
 
+      // Verify default canvas viewport uses transparent hollow-circle SVG cursor (never crosshair)
+      const viewportEl = document.querySelector('[data-tessera-viewport="true"]');
+      const canvasCursor = viewportEl ? getComputedStyle(viewportEl).cursor : '';
+      const minimapCanvas = document.querySelector('[aria-label="Board Minimap"] canvas');
+      const minimapCursor = minimapCanvas ? getComputedStyle(minimapCanvas).cursor : '';
+
       // Open Export modal via TopBar Export button and verify live PDF preview canvas renders
       const exportBtn = Array.from(document.querySelectorAll('button')).find((b) =>
         /export/i.test(b.textContent || b.getAttribute('title') || ''),
@@ -252,6 +258,8 @@ async function run() {
         isMax,
         loadedFonts: Array.from(new Set(loadedFonts)),
         pdfPreviewRendered,
+        canvasCursor,
+        minimapCursor,
       };
     })()`);
 
@@ -263,6 +271,21 @@ async function run() {
     }
     if (!report.integrity.checksumValid || !report.integrity.schemaValid) {
       throw new Error('Board integrity check failed');
+    }
+    if (
+      !report.canvasCursor ||
+      report.canvasCursor.includes('crosshair') ||
+      !report.canvasCursor.includes('data:image/svg+xml')
+    ) {
+      throw new Error(`Unexpected canvas viewport cursor: ${report.canvasCursor}`);
+    }
+    const svgMatch = report.canvasCursor.match(/data:image\/svg\+xml,([^"')]+)/);
+    const decodedCursorSvg = svgMatch ? decodeURIComponent(svgMatch[1]) : '';
+    if (!decodedCursorSvg.includes('<circle') || !decodedCursorSvg.includes('fill="none"')) {
+      throw new Error(`Canvas cursor SVG is not a transparent hollow circle: ${decodedCursorSvg}`);
+    }
+    if (report.minimapCursor && report.minimapCursor.includes('crosshair')) {
+      throw new Error(`Minimap cursor should not be crosshair: ${report.minimapCursor}`);
     }
 
     // Reload the page and verify full persistence from SQLite + .tessera on disk
