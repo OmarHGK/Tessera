@@ -30,12 +30,23 @@ import type {
 } from './library';
 import type { AppSettings } from './settings';
 
+type DeepPartialValue<V> = V extends
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | null
+  | undefined
+  | ((...args: never[]) => unknown)
+  | readonly unknown[]
+  ? V
+  : V extends object
+    ? DeepPartial<V>
+    : V;
+
 export type DeepPartial<T> = {
-  [K in keyof T]?: T[K] extends Array<infer U>
-    ? Array<U>
-    : T[K] extends Record<string, unknown>
-      ? DeepPartial<T[K]>
-      : T[K];
+  [K in keyof T]?: DeepPartialValue<T[K]>;
 };
 
 // ---------------------------------------------------------------------------

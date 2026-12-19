@@ -1,0 +1,1751 @@
+import {
+  Archive,
+  BookPlus,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  Download,
+  Edit3,
+  FilePlus2,
+  Folder,
+  FolderInput,
+  FolderPlus,
+  MoreHorizontal,
+  Palette,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLibraryStore } from '../../store/libraryStore';
+import { useSettingsStore } from '../../store/settingsStore';
+import { useWorkspaceStore } from '../../store/workspaceStore';
+import type { BoardMeta, Notebook, NotebookIcon, Section } from '../../types/library';
+import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu';
+import {
+  NOTEBOOK_ACCENT_COLORS,
+  NOTEBOOK_ICON_OPTIONS,
+  NotebookIconGlyph,
+} from '../common/NotebookIconGlyph';
+import { IconButton, Kbd } from '../common/UiPrimitives';
+
+interface DragPayload {
+  kind: 'board' | 'section';
+  id: string;
+  sourceNotebookId: string;
+  sourceSectionId: string | null;
+}
+
+interface SidebarProps {
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
+  onImportNativeBoard: () => void;
+}
+
+export function Sidebar({
+  searchInputRef,
+  onImportNativeBoard,
+}: SidebarProps) {
+  const tree = useLibraryStore((s) => s.tree);
+  const activeBoardId = useLibraryStore((s) => s.activeBoardId);
+  const activeNotebookId = useLibraryStore((s) => s.activeNotebookId);
+  const searchQuery = useLibraryStore((s) => s.searchQuery);
+  const searchResults = useLibraryStore((s) => s.searchResults);
+  const searching = useLibraryStore((s) => s.searching);
+  const favoritesCollapsed = useLibraryStore((s) => s.favoritesCollapsed);
+  const recentsCollapsed = useLibraryStore((s) => s.recentsCollapsed);
+  const collapsedNotebooks = useLibraryStore((s) => s.collapsedNotebooks);
+  const collapsedSections = useLibraryStore((s) => s.collapsedSections);
+
+  const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
+  const clearSearch = useLibraryStore((s) => s.clearSearch);
+  const toggleFavoritesCollapsed = useLibraryStore(
+    (s) => s.toggleFavoritesCollapsed,
+  );
+  const toggleRecentsCollapsed = useLibraryStore(
+    (s) => s.toggleRecentsCollapsed,
+  );
+  const toggleNotebookCollapsed = useLibraryStore(
+    (s) => s.toggleNotebookCollapsed,
+  );
+  const toggleSectionCollapsed = useLibraryStore(
+    (s) => s.toggleSectionCollapsed,
+  );
+  const createNotebook = useLibraryStore((s) => s.createNotebook);
+  const updateNotebook = useLibraryStore((s) => s.updateNotebook);
+  const deleteNotebook = useLibraryStore((s) => s.deleteNotebook);
+  const createSection = useLibraryStore((s) => s.createSection);
+  const updateSection = useLibraryStore((s) => s.updateSection);
+  const deleteSection = useLibraryStore((s) => s.deleteSection);
+  const moveSection = useLibraryStore((s) => s.moveSection);
+  const createBoard = useLibraryStore((s) => s.createBoard);
+  const updateBoardMeta = useLibraryStore((s) => s.updateBoardMeta);
+  const duplicateBoard = useLibraryStore((s) => s.duplicateBoard);
+  const deleteBoard = useLibraryStore((s) => s.deleteBoard);
+  const moveBoard = useLibraryStore((s) => s.moveBoard);
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+
+  const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen);
+  const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useWorkspaceStore((s) => s.setSidebarWidth);
+  const openBoard = useWorkspaceStore((s) => s.openBoard);
+  const closeActiveBoard = useWorkspaceStore((s) => s.closeActiveBoard);
+  const openExportModal = useWorkspaceStore((s) => s.openExportModal);
+  const openModal = useWorkspaceStore((s) => s.openModal);
+  const openConfirmDialog = useWorkspaceStore((s) => s.openConfirmDialog);
+  const addToast = useWorkspaceStore((s) => s.addToast);
+
+  const defaultBackground = useSettingsStore((s) => s.settings.defaultBackground);
+
+  // Inline editing state (scoped for boards so Recent/Favorites/Tree never mount duplicate autoFocus inputs)
+  const [renaming, setRenaming] = useState<{
+    kind: 'notebook' | 'section' | 'board';
+    id: string;
+    value: string;
+    scope?: 'tree' | 'recent' | 'favorites';
+  } | null>(null);
+
+  // Context menu state
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+  } | null>(null);
+
+  // Notebook appearance customization popover
+  const [customizingNotebook, setCustomizingNotebook] =
+    useState<Notebook | null>(null);
+
+  // Move board dialog state
+  const [movingBoard, setMovingBoard] = useState<BoardMeta | null>(null);
+
+  // Drag-and-drop visual targets
+  const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+
+  // Resize handle drag
+  const resizingRef = useRef(false);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!resizingRef.current) return;
+      setSidebarWidth(e.clientX);
+    };
+    const onUp = () => {
+      resizingRef.current = false;
+      document.body.style.cursor = '';
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [setSidebarWidth]);
+
+  // Also match notebooks & sections locally during search so everything in the tree is discoverable
+  const matchedContainers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return { notebooks: [] as Notebook[], sections: [] as { section: Section; notebookName: string }[] };
+    const matchedNotebooks: Notebook[] = [];
+    const matchedSections: { section: Section; notebookName: string }[] = [];
+    for (const group of tree.notebooks) {
+      if (group.notebook.name.toLowerCase().includes(q)) {
+        matchedNotebooks.push(group.notebook);
+      }
+      for (const sec of group.sections) {
+        if (sec.section.name.toLowerCase().includes(q)) {
+          matchedSections.push({
+            section: sec.section,
+            notebookName: group.notebook.name,
+          });
+        }
+      }
+    }
+    return { notebooks: matchedNotebooks, sections: matchedSections };
+  }, [searchQuery, tree.notebooks]);
+
+  if (!sidebarOpen) return null;
+
+  const handleCreateNotebook = async () => {
+    const count = tree.notebooks.length + 1;
+    const color =
+      NOTEBOOK_ACCENT_COLORS[(count - 1) % NOTEBOOK_ACCENT_COLORS.length];
+    const nb = await createNotebook({
+      name: `Notebook ${count}`,
+      icon: 'book',
+      accentColor: color,
+    });
+    setRenaming({ kind: 'notebook', id: nb.id, value: nb.name });
+  };
+
+  const handleCreateSection = async (notebookId: string) => {
+    const nbGroup = tree.notebooks.find((n) => n.notebook.id === notebookId);
+    const count = (nbGroup?.sections.length ?? 0) + 1;
+    const sec = await createSection({
+      notebookId,
+      name: `Section ${count}`,
+    });
+    setRenaming({ kind: 'section', id: sec.id, value: sec.name });
+  };
+
+  const handleCreateBoard = async (
+    notebookId?: string,
+    sectionId: string | null = null,
+    initialTitle?: string,
+  ) => {
+    let targetNbId = notebookId ?? activeNotebookId ?? tree.notebooks[0]?.notebook.id;
+    if (!targetNbId) {
+      const nb = await createNotebook({
+        name: 'Workspace',
+        icon: 'compass',
+        accentColor: '#2563EB',
+      });
+      targetNbId = nb.id;
+    }
+
+    const title = initialTitle?.trim() || 'Untitled Board';
+    const meta = await createBoard({
+      notebookId: targetNbId,
+      sectionId,
+      title,
+      background: { ...defaultBackground },
+    });
+    await openBoard(meta.id);
+    if (!initialTitle) {
+      setRenaming({
+        kind: 'board',
+        id: meta.id,
+        value: meta.title,
+        scope: 'tree',
+      });
+    }
+  };
+
+  const commitRename = async () => {
+    if (!renaming) return;
+    const { kind, id, value } = renaming;
+    const trimmed = value.trim();
+    setRenaming(null);
+    if (!trimmed) return;
+    try {
+      if (kind === 'notebook') {
+        await updateNotebook(id, { name: trimmed });
+      } else if (kind === 'section') {
+        await updateSection(id, { name: trimmed });
+      } else {
+        await updateBoardMeta(id, { title: trimmed });
+        if (activeBoardId === id) {
+          await useWorkspaceStore.getState().updateActiveBoardTitle(trimmed);
+        }
+      }
+    } catch (err) {
+      addToast({
+        kind: 'error',
+        title: 'Rename failed',
+        description: err instanceof Error ? err.message : 'Unable to rename item',
+      });
+    }
+  };
+
+  const confirmDeleteNotebook = (nb: Notebook) => {
+    openConfirmDialog({
+      title: `Delete "${nb.name}"?`,
+      message:
+        'This permanently deletes the notebook along with all sections and boards inside it from your local Tessera library.',
+      confirmLabel: 'Delete Notebook',
+      destructive: true,
+      onConfirm: async () => {
+        const nbGroup = tree.notebooks.find((n) => n.notebook.id === nb.id);
+        const containsActive =
+          nbGroup?.directBoards.some((b) => b.id === activeBoardId) ||
+          nbGroup?.sections.some((s) =>
+            s.boards.some((b) => b.id === activeBoardId),
+          );
+        if (containsActive) {
+          await closeActiveBoard();
+        }
+        await deleteNotebook(nb.id);
+        addToast({ kind: 'info', title: `Deleted notebook "${nb.name}"` });
+        const remaining = useLibraryStore.getState().getAllBoards();
+        if (containsActive && remaining[0]) {
+          await openBoard(remaining[0].id);
+        }
+      },
+    });
+  };
+
+  const confirmDeleteSection = (sec: Section, boardCount: number) => {
+    openConfirmDialog({
+      title: `Delete section "${sec.name}"?`,
+      message:
+        boardCount > 0
+          ? `This section contains ${boardCount} board${boardCount === 1 ? '' : 's'}. You can move them directly into the parent notebook or permanently delete them with the section.`
+          : 'This removes the empty section from its notebook.',
+      confirmLabel: boardCount > 0 ? 'Delete Section & Boards' : 'Delete Section',
+      destructive: true,
+      secondaryActionLabel:
+        boardCount > 0 ? 'Move Boards to Notebook' : undefined,
+      onSecondaryAction:
+        boardCount > 0
+          ? async () => {
+              await deleteSection(sec.id, true);
+              addToast({
+                kind: 'info',
+                title: `Removed "${sec.name}" and kept boards in notebook`,
+              });
+            }
+          : undefined,
+      onConfirm: async () => {
+        const currentMeta = activeBoardId
+          ? useLibraryStore.getState().findBoardMeta(activeBoardId)
+          : null;
+        const deletingActive = currentMeta?.sectionId === sec.id;
+        if (deletingActive) await closeActiveBoard();
+        await deleteSection(sec.id, false);
+        addToast({ kind: 'info', title: `Deleted section "${sec.name}"` });
+        const remaining = useLibraryStore.getState().getAllBoards();
+        if (deletingActive && remaining[0]) {
+          await openBoard(remaining[0].id);
+        }
+      },
+    });
+  };
+
+  const confirmDeleteBoard = (board: BoardMeta) => {
+    openConfirmDialog({
+      title: `Delete "${board.title}"?`,
+      message:
+        'This permanently deletes the board file from your local library. Existing backups are preserved in Backups if needed.',
+      confirmLabel: 'Delete Board',
+      destructive: true,
+      onConfirm: async () => {
+        const isActive = activeBoardId === board.id;
+        if (isActive) await closeActiveBoard();
+        await deleteBoard(board.id);
+        addToast({ kind: 'info', title: `Deleted board "${board.title}"` });
+        if (isActive) {
+          const remaining = useLibraryStore.getState().getAllBoards();
+          if (remaining[0]) {
+            await openBoard(remaining[0].id);
+          }
+        }
+      },
+    });
+  };
+
+  // Drag-and-drop handlers
+  const parseDragPayload = (e: React.DragEvent): DragPayload | null => {
+    try {
+      const raw = e.dataTransfer.getData('application/x-tessera-drag');
+      if (raw) return JSON.parse(raw) as DragPayload;
+    } catch {
+      // Fallback to state payload
+    }
+    return dragPayload;
+  };
+
+  const handleBoardDragStart = (e: React.DragEvent, board: BoardMeta) => {
+    const payload: DragPayload = {
+      kind: 'board',
+      id: board.id,
+      sourceNotebookId: board.notebookId,
+      sourceSectionId: board.sectionId,
+    };
+    setDragPayload(payload);
+    e.dataTransfer.setData('application/x-tessera-drag', JSON.stringify(payload));
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleSectionDragStart = (e: React.DragEvent, section: Section) => {
+    const payload: DragPayload = {
+      kind: 'section',
+      id: section.id,
+      sourceNotebookId: section.notebookId,
+      sourceSectionId: null,
+    };
+    setDragPayload(payload);
+    e.dataTransfer.setData('application/x-tessera-drag', JSON.stringify(payload));
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleDropOnNotebook = async (
+    e: React.DragEvent,
+    notebookId: string,
+  ) => {
+    e.preventDefault();
+    setDropTargetKey(null);
+    const payload = parseDragPayload(e);
+    setDragPayload(null);
+    if (!payload) return;
+
+    if (payload.kind === 'board') {
+      if (
+        payload.sourceNotebookId === notebookId &&
+        payload.sourceSectionId === null
+      ) {
+        return;
+      }
+      await moveBoard({
+        boardId: payload.id,
+        targetNotebookId: notebookId,
+        targetSectionId: null,
+      });
+      addToast({
+        kind: 'success',
+        title: 'Moved board to notebook root',
+        durationMs: 2500,
+      });
+    } else if (payload.kind === 'section') {
+      if (payload.sourceNotebookId === notebookId) return;
+      await moveSection({
+        sectionId: payload.id,
+        targetNotebookId: notebookId,
+      });
+      addToast({
+        kind: 'success',
+        title: 'Moved section to notebook',
+        durationMs: 2500,
+      });
+    }
+  };
+
+  const handleDropOnSection = async (
+    e: React.DragEvent,
+    notebookId: string,
+    sectionId: string,
+  ) => {
+    e.preventDefault();
+    setDropTargetKey(null);
+    const payload = parseDragPayload(e);
+    setDragPayload(null);
+    if (!payload || payload.kind !== 'board') return;
+    if (
+      payload.sourceNotebookId === notebookId &&
+      payload.sourceSectionId === sectionId
+    ) {
+      return;
+    }
+    await moveBoard({
+      boardId: payload.id,
+      targetNotebookId: notebookId,
+      targetSectionId: sectionId,
+    });
+    addToast({
+      kind: 'success',
+      title: 'Moved board into section',
+      durationMs: 2500,
+    });
+  };
+
+  const handleDropOnBoard = async (
+    e: React.DragEvent,
+    targetBoard: BoardMeta,
+  ) => {
+    e.preventDefault();
+    setDropTargetKey(null);
+    const payload = parseDragPayload(e);
+    setDragPayload(null);
+    if (!payload || payload.kind !== 'board' || payload.id === targetBoard.id) {
+      return;
+    }
+    await moveBoard({
+      boardId: payload.id,
+      targetNotebookId: targetBoard.notebookId,
+      targetSectionId: targetBoard.sectionId,
+      targetSortOrder: targetBoard.sortOrder,
+    });
+  };
+
+  // Context menu builders
+  const openNotebookMenu = (e: React.MouseEvent, nb: Notebook) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          id: 'new-board',
+          label: 'New Direct Board',
+          icon: <FilePlus2 size={13} />,
+          onSelect: () => void handleCreateBoard(nb.id, null),
+        },
+        {
+          id: 'new-section',
+          label: 'New Section',
+          icon: <FolderPlus size={13} />,
+          onSelect: () => void handleCreateSection(nb.id),
+        },
+        { id: 'div-1', divider: true },
+        {
+          id: 'customize',
+          label: 'Customize Icon & Color',
+          icon: <Palette size={13} />,
+          onSelect: () => setCustomizingNotebook(nb),
+        },
+        {
+          id: 'rename',
+          label: 'Rename Notebook',
+          icon: <Edit3 size={13} />,
+          onSelect: () =>
+            setRenaming({ kind: 'notebook', id: nb.id, value: nb.name }),
+        },
+        {
+          id: 'export',
+          label: 'Export Notebook…',
+          icon: <Download size={13} />,
+          onSelect: () =>
+            openExportModal({
+              initialTab: 'batch',
+              batchTarget: 'notebook',
+              batchNotebookId: nb.id,
+            }),
+        },
+        { id: 'div-2', divider: true },
+        {
+          id: 'delete',
+          label: 'Delete Notebook',
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onSelect: () => confirmDeleteNotebook(nb),
+        },
+      ],
+    });
+  };
+
+  const openSectionMenu = (
+    e: React.MouseEvent,
+    sec: Section,
+    boardCount: number,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          id: 'new-board',
+          label: 'New Board in Section',
+          icon: <FilePlus2 size={13} />,
+          onSelect: () => void handleCreateBoard(sec.notebookId, sec.id),
+        },
+        {
+          id: 'rename',
+          label: 'Rename Section',
+          icon: <Edit3 size={13} />,
+          onSelect: () =>
+            setRenaming({ kind: 'section', id: sec.id, value: sec.name }),
+        },
+        {
+          id: 'export',
+          label: 'Export Section…',
+          icon: <Download size={13} />,
+          onSelect: () =>
+            openExportModal({
+              initialTab: 'batch',
+              batchTarget: 'section',
+              batchNotebookId: sec.notebookId,
+              batchSectionId: sec.id,
+            }),
+        },
+        { id: 'div-1', divider: true },
+        {
+          id: 'delete',
+          label: 'Delete Section',
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onSelect: () => confirmDeleteSection(sec, boardCount),
+        },
+      ],
+    });
+  };
+
+  const openBoardMenu = (
+    e: React.MouseEvent,
+    board: BoardMeta,
+    scope: 'tree' | 'recent' | 'favorites' = 'tree',
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          id: 'open',
+          label: 'Open Board',
+          onSelect: () => void openBoard(board.id),
+        },
+        {
+          id: 'rename',
+          label: 'Rename',
+          icon: <Edit3 size={13} />,
+          onSelect: () =>
+            setRenaming({
+              kind: 'board',
+              id: board.id,
+              value: board.title,
+              scope,
+            }),
+        },
+        {
+          id: 'duplicate',
+          label: 'Duplicate',
+          icon: <Copy size={13} />,
+          onSelect: async () => {
+            const dup = await duplicateBoard({ boardId: board.id });
+            await openBoard(dup.id);
+            addToast({ kind: 'success', title: `Duplicated "${board.title}"` });
+          },
+        },
+        {
+          id: 'favorite',
+          label: board.favorite ? 'Remove from Favorites' : 'Add to Favorites',
+          icon: <Star size={13} />,
+          onSelect: () => void toggleFavorite(board.id),
+        },
+        {
+          id: 'move',
+          label: 'Move to…',
+          icon: <FolderInput size={13} />,
+          onSelect: () => setMovingBoard(board),
+        },
+        { id: 'div-1', divider: true },
+        {
+          id: 'export',
+          label: 'Export Board…',
+          icon: <Download size={13} />,
+          onSelect: async () => {
+            if (activeBoardId !== board.id) {
+              await openBoard(board.id);
+            }
+            openExportModal({ initialTab: 'pdf' });
+          },
+        },
+        {
+          id: 'backups',
+          label: 'Backups & Restore',
+          icon: <Archive size={13} />,
+          onSelect: async () => {
+            if (activeBoardId !== board.id) {
+              await openBoard(board.id);
+            }
+            openModal('backups');
+          },
+        },
+        { id: 'div-2', divider: true },
+        {
+          id: 'delete',
+          label: 'Delete Board',
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onSelect: () => confirmDeleteBoard(board),
+        },
+      ],
+    });
+  };
+
+  const renderBoardRow = (
+    board: BoardMeta,
+    indentClass: string,
+    scope: 'tree' | 'recent' | 'favorites',
+  ) => {
+    const isActive = activeBoardId === board.id;
+    const isRenamingThis =
+      renaming?.kind === 'board' &&
+      renaming.id === board.id &&
+      (renaming.scope ?? 'tree') === scope;
+    const dropKey = `board:${board.id}`;
+    const isDropTarget = dropTargetKey === dropKey;
+
+    return (
+      <div
+        key={`${scope}:${board.id}`}
+        draggable={!isRenamingThis}
+        onDragStart={(e) => handleBoardDragStart(e, board)}
+        onDragEnd={() => {
+          setDragPayload(null);
+          setDropTargetKey(null);
+        }}
+        onDragOver={(e) => {
+          if (dragPayload?.kind === 'board' && dragPayload.id !== board.id) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            setDropTargetKey(dropKey);
+          }
+        }}
+        onDragLeave={() => {
+          if (dropTargetKey === dropKey) setDropTargetKey(null);
+        }}
+        onDrop={(e) => void handleDropOnBoard(e, board)}
+        onContextMenu={(e) => openBoardMenu(e, board, scope)}
+        onClick={() => {
+          if (!isRenamingThis) void openBoard(board.id);
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setRenaming({
+            kind: 'board',
+            id: board.id,
+            value: board.title,
+            scope,
+          });
+        }}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !isRenamingThis) {
+            void openBoard(board.id);
+          }
+        }}
+        className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-[6px] py-1 pr-1.5 text-[12.5px] transition-colors ${indentClass} ${
+          isDropTarget
+            ? 'border-t-2 border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+            : isActive
+              ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {/* Miniature surface color indicator */}
+          <span
+            className="h-3.5 w-3.5 shrink-0 rounded-[3px] border border-black/15 shadow-2xs dark:border-white/20"
+            style={{ backgroundColor: board.backgroundColor }}
+            title={`Surface: ${board.backgroundType}`}
+          />
+          {isRenamingThis ? (
+            <input
+              type="text"
+              autoFocus
+              aria-label="Rename board"
+              value={renaming.value}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) =>
+                setRenaming({ ...renaming, value: e.target.value })
+              }
+              onBlur={() => void commitRename()}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') void commitRename();
+                if (e.key === 'Escape') setRenaming(null);
+              }}
+              className="w-full min-w-0 rounded-[4px] border border-[var(--border-focus)] bg-[var(--surface-input)] px-1 py-0 text-[12px] text-[var(--text-primary)] outline-none"
+            />
+          ) : (
+            <span className="truncate">{board.title}</span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {board.favorite && (
+            <Star
+              size={11}
+              className="text-amber-500"
+              fill="currentColor"
+              aria-label="Favorite board"
+            />
+          )}
+          <button
+            type="button"
+            onClick={(e) => openBoardMenu(e, board, scope)}
+            aria-label={`More actions for ${board.title}`}
+            className="rounded-[4px] p-0.5 text-[var(--text-tertiary)] opacity-0 transition-opacity hover:bg-[var(--surface-active)] hover:text-[var(--text-primary)] group-hover:opacity-100 focus:opacity-100"
+          >
+            <MoreHorizontal size={13} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <aside
+      aria-label="Tessera Library Sidebar"
+      style={{ width: sidebarWidth, zIndex: 'var(--z-sidebar)' }}
+      className="relative flex h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)] select-none"
+    >
+      {/* Top Search & Quick Create Bar */}
+      <div className="space-y-2 border-b border-[var(--border-subtle)] p-2.5">
+        <div className="relative flex items-center">
+          <Search
+            size={13.5}
+            className="pointer-events-none absolute left-2.5 text-[var(--text-tertiary)]"
+          />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => void setSearchQuery(e.target.value)}
+            placeholder="Search library…"
+            aria-label="Search notebooks, sections, and boards"
+            className="h-7 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] pr-12 pl-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-focus)] focus:outline-none"
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              onClick={clearSearch}
+              aria-label="Clear search"
+              className="absolute right-1.5 rounded-[4px] p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X size={12.5} />
+            </button>
+          ) : (
+            <span className="pointer-events-none absolute right-2">
+              <Kbd>Ctrl+K</Kbd>
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void handleCreateBoard()}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-[6px] bg-[var(--accent-primary)] px-2.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-primary-hover)]"
+          >
+            <Plus size={13.5} />
+            <span>New Board</span>
+          </button>
+          <IconButton
+            label="New Notebook"
+            size="md"
+            className="border border-[var(--border-default)] bg-[var(--surface-panel)]"
+            onClick={() => void handleCreateNotebook()}
+          >
+            <BookPlus size={14} />
+          </IconButton>
+        </div>
+      </div>
+
+      {/* Scrollable Library Content */}
+      <div className="flex-1 overflow-y-auto px-2 py-2.5">
+        {searchQuery.trim() ? (
+          /* Live Search Results */
+          <div className="space-y-3">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+                Search Results
+              </span>
+              <span className="font-mono-tech text-[10.5px] text-[var(--text-tertiary)]">
+                {searching
+                  ? '…'
+                  : searchResults.length +
+                    matchedContainers.notebooks.length +
+                    matchedContainers.sections.length}
+              </span>
+            </div>
+
+            {matchedContainers.notebooks.length > 0 && (
+              <div className="space-y-0.5">
+                <div className="px-1 text-[10.5px] font-medium text-[var(--text-tertiary)]">
+                  Notebooks
+                </div>
+                {matchedContainers.notebooks.map((nb) => (
+                  <button
+                    key={nb.id}
+                    type="button"
+                    onClick={() => {
+                      clearSearch();
+                      if (collapsedNotebooks[nb.id]) {
+                        toggleNotebookCollapsed(nb.id);
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                  >
+                    <NotebookIconGlyph
+                      icon={nb.icon}
+                      color={nb.accentColor}
+                      size={13.5}
+                    />
+                    <span className="truncate font-medium">{nb.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {matchedContainers.sections.length > 0 && (
+              <div className="space-y-0.5">
+                <div className="px-1 text-[10.5px] font-medium text-[var(--text-tertiary)]">
+                  Sections
+                </div>
+                {matchedContainers.sections.map(({ section, notebookName }) => (
+                  <button
+                    key={section.id}
+                    type="button"
+                    onClick={() => {
+                      clearSearch();
+                      if (collapsedNotebooks[section.notebookId]) {
+                        toggleNotebookCollapsed(section.notebookId);
+                      }
+                      if (collapsedSections[section.id]) {
+                        toggleSectionCollapsed(section.id);
+                      }
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Folder
+                        size={13}
+                        className="shrink-0 text-[var(--text-tertiary)]"
+                      />
+                      <span className="truncate">{section.name}</span>
+                    </span>
+                    <span className="truncate text-[10.5px] text-[var(--text-tertiary)]">
+                      {notebookName}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {searchResults.length > 0 && (
+              <div className="space-y-1">
+                <div className="px-1 text-[10.5px] font-medium text-[var(--text-tertiary)]">
+                  Boards
+                </div>
+                {searchResults.map((res) => (
+                  <button
+                    key={res.board.id}
+                    type="button"
+                    onClick={() => void openBoard(res.board.id)}
+                    className={`flex w-full flex-col gap-0.5 rounded-[6px] px-2 py-1.5 text-left transition-colors ${
+                      activeBoardId === res.board.id
+                        ? 'bg-[var(--accent-soft)]'
+                        : 'hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                        {res.board.title}
+                      </span>
+                      <span className="rounded-[4px] bg-[var(--surface-subtle)] px-1.5 py-[1px] text-[10px] text-[var(--text-tertiary)]">
+                        {res.matchField}
+                      </span>
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--text-tertiary)]">
+                      {res.notebookName}
+                      {res.sectionName ? ` / ${res.sectionName}` : ''}
+                    </div>
+                    {res.snippet && res.matchField === 'content' && (
+                      <div className="truncate text-[11px] text-[var(--text-secondary)]">
+                        {res.snippet}
+                      </div>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {!searching &&
+              searchResults.length === 0 &&
+              matchedContainers.notebooks.length === 0 &&
+              matchedContainers.sections.length === 0 && (
+                <div className="rounded-[8px] border border-dashed border-[var(--border-default)] px-3 py-5 text-center">
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    No matches for "{searchQuery.trim()}"
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const title = searchQuery.trim();
+                      clearSearch();
+                      void handleCreateBoard(undefined, null, title);
+                    }}
+                    className="mt-2.5 inline-flex items-center gap-1 rounded-[5px] bg-[var(--accent-primary)] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
+                  >
+                    <Plus size={12} />
+                    <span>Create "{searchQuery.trim()}"</span>
+                  </button>
+                </div>
+              )}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Favorites */}
+            {tree.favorites.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={toggleFavoritesCollapsed}
+                  className="mb-1 flex w-full items-center justify-between px-1 py-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+                >
+                  <span className="flex items-center gap-1.5">
+                    {favoritesCollapsed ? (
+                      <ChevronRight size={12} />
+                    ) : (
+                      <ChevronDown size={12} />
+                    )}
+                    <Star size={11} className="text-amber-500" />
+                    <span>Favorites</span>
+                  </span>
+                  <span className="font-mono-tech text-[10px]">
+                    {tree.favorites.length}
+                  </span>
+                </button>
+                {!favoritesCollapsed && (
+                  <div className="space-y-0.5">
+                    {tree.favorites.map((b) =>
+                      renderBoardRow(b, 'pl-2.5', 'favorites'),
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Recent Boards */}
+            {tree.recentBoards.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={toggleRecentsCollapsed}
+                  className="mb-1 flex w-full items-center justify-between px-1 py-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+                >
+                  <span className="flex items-center gap-1.5">
+                    {recentsCollapsed ? (
+                      <ChevronRight size={12} />
+                    ) : (
+                      <ChevronDown size={12} />
+                    )}
+                    <Clock size={11} />
+                    <span>Recent</span>
+                  </span>
+                  <span className="font-mono-tech text-[10px]">
+                    {tree.recentBoards.length}
+                  </span>
+                </button>
+                {!recentsCollapsed && (
+                  <div className="space-y-0.5">
+                    {tree.recentBoards.map((b) =>
+                      renderBoardRow(b, 'pl-2.5', 'recent'),
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Notebooks Tree */}
+            <div>
+              <div className="mb-1 flex items-center justify-between px-1">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+                  Notebooks
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCreateNotebook()}
+                  title="New Notebook"
+                  aria-label="Create notebook"
+                  className="rounded-[4px] p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Plus size={13} />
+                </button>
+              </div>
+
+              {tree.notebooks.length === 0 ? (
+                <div className="rounded-[8px] border border-dashed border-[var(--border-default)] px-3 py-5 text-center">
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    Your library is empty.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateNotebook()}
+                    className="mt-2 inline-flex items-center gap-1 rounded-[5px] bg-[var(--accent-primary)] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
+                  >
+                    <BookPlus size={12} />
+                    <span>Create Notebook</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {tree.notebooks.map((nbGroup) => {
+                    const { notebook, directBoards, sections } = nbGroup;
+                    const isCollapsed = Boolean(collapsedNotebooks[notebook.id]);
+                    const isRenamingNb =
+                      renaming?.kind === 'notebook' &&
+                      renaming.id === notebook.id;
+                    const nbDropKey = `nb:${notebook.id}`;
+                    const isNbDrop = dropTargetKey === nbDropKey;
+                    const isEmpty =
+                      directBoards.length === 0 && sections.length === 0;
+
+                    return (
+                      <div key={notebook.id} className="space-y-0.5">
+                        {/* Notebook Header (Drop target for direct boards & sections) */}
+                        <div
+                          onContextMenu={(e) => openNotebookMenu(e, notebook)}
+                          onDragOver={(e) => {
+                            if (dragPayload) {
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                              setDropTargetKey(nbDropKey);
+                            }
+                          }}
+                          onDragLeave={() => {
+                            if (dropTargetKey === nbDropKey) {
+                              setDropTargetKey(null);
+                            }
+                          }}
+                          onDrop={(e) =>
+                            void handleDropOnNotebook(e, notebook.id)
+                          }
+                          className={`group relative flex items-center justify-between gap-1 rounded-[6px] px-1.5 py-1 transition-colors ${
+                            isNbDrop
+                              ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-primary)]'
+                              : 'hover:bg-[var(--surface-hover)]'
+                          }`}
+                        >
+                          {/* Subtle notebook accent bar */}
+                          <span
+                            className="absolute top-1.5 bottom-1.5 left-0 w-[2.5px] rounded-full"
+                            style={{ backgroundColor: notebook.accentColor }}
+                          />
+
+                          {isRenamingNb ? (
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-1">
+                              {isCollapsed ? (
+                                <ChevronRight
+                                  size={13}
+                                  className="shrink-0 text-[var(--text-tertiary)]"
+                                />
+                              ) : (
+                                <ChevronDown
+                                  size={13}
+                                  className="shrink-0 text-[var(--text-tertiary)]"
+                                />
+                              )}
+                              <NotebookIconGlyph
+                                icon={notebook.icon}
+                                color={notebook.accentColor}
+                                size={14}
+                                className="shrink-0"
+                              />
+                              <input
+                                type="text"
+                                autoFocus
+                                value={renaming.value}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) =>
+                                  setRenaming({
+                                    ...renaming,
+                                    value: e.target.value,
+                                  })
+                                }
+                                onBlur={() => void commitRename()}
+                                onKeyDown={(e) => {
+                                  e.stopPropagation();
+                                  if (e.key === 'Enter') void commitRename();
+                                  if (e.key === 'Escape') setRenaming(null);
+                                }}
+                                aria-label="Rename notebook"
+                                className="w-full min-w-0 rounded-[4px] border border-[var(--border-focus)] bg-[var(--surface-input)] px-1 text-[12px] font-medium text-[var(--text-primary)] outline-none"
+                              />
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => toggleNotebookCollapsed(notebook.id)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 pl-1 text-left"
+                            >
+                              {isCollapsed ? (
+                                <ChevronRight
+                                  size={13}
+                                  className="shrink-0 text-[var(--text-tertiary)]"
+                                />
+                              ) : (
+                                <ChevronDown
+                                  size={13}
+                                  className="shrink-0 text-[var(--text-tertiary)]"
+                                />
+                              )}
+                              <NotebookIconGlyph
+                                icon={notebook.icon}
+                                color={notebook.accentColor}
+                                size={14}
+                                className="shrink-0"
+                              />
+                              <span
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  setRenaming({
+                                    kind: 'notebook',
+                                    id: notebook.id,
+                                    value: notebook.name,
+                                  });
+                                }}
+                                className="truncate text-[12.5px] font-medium text-[var(--text-primary)]"
+                              >
+                                {notebook.name}
+                              </span>
+                            </button>
+                          )}
+
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                            <button
+                              type="button"
+                              title="New direct board"
+                              aria-label={`New board in ${notebook.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCreateBoard(notebook.id, null);
+                              }}
+                              className="rounded-[4px] p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-active)] hover:text-[var(--text-primary)]"
+                            >
+                              <Plus size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              title="Notebook options"
+                              aria-label={`Options for ${notebook.name}`}
+                              onClick={(e) => openNotebookMenu(e, notebook)}
+                              className="rounded-[4px] p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-active)] hover:text-[var(--text-primary)]"
+                            >
+                              <MoreHorizontal size={13} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Notebook Children: Direct Boards + Optional Sections */}
+                        {!isCollapsed && (
+                          <div className="space-y-0.5 pl-2">
+                            {directBoards.map((board) =>
+                              renderBoardRow(board, 'pl-3', 'tree'),
+                            )}
+
+                            {sections.map((secGroup) => {
+                              const { section, boards } = secGroup;
+                              const isSecCollapsed = Boolean(
+                                collapsedSections[section.id],
+                              );
+                              const isRenamingSec =
+                                renaming?.kind === 'section' &&
+                                renaming.id === section.id;
+                              const secDropKey = `sec:${section.id}`;
+                              const isSecDrop = dropTargetKey === secDropKey;
+
+                              return (
+                                <div key={section.id} className="space-y-0.5">
+                                  <div
+                                    draggable={!isRenamingSec}
+                                    onDragStart={(e) =>
+                                      handleSectionDragStart(e, section)
+                                    }
+                                    onDragEnd={() => {
+                                      setDragPayload(null);
+                                      setDropTargetKey(null);
+                                    }}
+                                    onDragOver={(e) => {
+                                      if (dragPayload?.kind === 'board') {
+                                        e.preventDefault();
+                                        e.dataTransfer.dropEffect = 'move';
+                                        setDropTargetKey(secDropKey);
+                                      }
+                                    }}
+                                    onDragLeave={() => {
+                                      if (dropTargetKey === secDropKey) {
+                                        setDropTargetKey(null);
+                                      }
+                                    }}
+                                    onDrop={(e) =>
+                                      void handleDropOnSection(
+                                        e,
+                                        notebook.id,
+                                        section.id,
+                                      )
+                                    }
+                                    onContextMenu={(e) =>
+                                      openSectionMenu(e, section, boards.length)
+                                    }
+                                    className={`group flex items-center justify-between gap-1 rounded-[6px] py-1 pr-1.5 pl-2 transition-colors ${
+                                      isSecDrop
+                                        ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-primary)]'
+                                        : 'hover:bg-[var(--surface-hover)]'
+                                    }`}
+                                  >
+                                    {isRenamingSec ? (
+                                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                        {isSecCollapsed ? (
+                                          <ChevronRight
+                                            size={12}
+                                            className="shrink-0 text-[var(--text-tertiary)]"
+                                          />
+                                        ) : (
+                                          <ChevronDown
+                                            size={12}
+                                            className="shrink-0 text-[var(--text-tertiary)]"
+                                          />
+                                        )}
+                                        <Folder
+                                          size={13}
+                                          className="shrink-0 text-[var(--text-tertiary)]"
+                                        />
+                                        <input
+                                          type="text"
+                                          autoFocus
+                                          value={renaming.value}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onChange={(e) =>
+                                            setRenaming({
+                                              ...renaming,
+                                              value: e.target.value,
+                                            })
+                                          }
+                                          onBlur={() => void commitRename()}
+                                          onKeyDown={(e) => {
+                                            e.stopPropagation();
+                                            if (e.key === 'Enter') {
+                                              void commitRename();
+                                            }
+                                            if (e.key === 'Escape') {
+                                              setRenaming(null);
+                                            }
+                                          }}
+                                          aria-label="Rename section"
+                                          className="w-full min-w-0 rounded-[4px] border border-[var(--border-focus)] bg-[var(--surface-input)] px-1 text-[12px] text-[var(--text-primary)] outline-none"
+                                        />
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          toggleSectionCollapsed(section.id)
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                      >
+                                        {isSecCollapsed ? (
+                                          <ChevronRight
+                                            size={12}
+                                            className="shrink-0 text-[var(--text-tertiary)]"
+                                          />
+                                        ) : (
+                                          <ChevronDown
+                                            size={12}
+                                            className="shrink-0 text-[var(--text-tertiary)]"
+                                          />
+                                        )}
+                                        <Folder
+                                          size={13}
+                                          className="shrink-0 text-[var(--text-tertiary)]"
+                                        />
+                                        <span
+                                          onDoubleClick={(e) => {
+                                            e.stopPropagation();
+                                            setRenaming({
+                                              kind: 'section',
+                                              id: section.id,
+                                              value: section.name,
+                                            });
+                                          }}
+                                          className="truncate text-[12px] font-medium text-[var(--text-secondary)]"
+                                        >
+                                          {section.name}
+                                        </span>
+                                      </button>
+                                    )}
+
+                                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                                      <button
+                                        type="button"
+                                        title="New board in section"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleCreateBoard(
+                                            notebook.id,
+                                            section.id,
+                                          );
+                                        }}
+                                        className="rounded-[4px] p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-active)] hover:text-[var(--text-primary)]"
+                                      >
+                                        <Plus size={12.5} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Section options"
+                                        onClick={(e) =>
+                                          openSectionMenu(
+                                            e,
+                                            section,
+                                            boards.length,
+                                          )
+                                        }
+                                        className="rounded-[4px] p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-active)] hover:text-[var(--text-primary)]"
+                                      >
+                                        <MoreHorizontal size={12.5} />
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {!isSecCollapsed && (
+                                    <div className="space-y-0.5">
+                                      {boards.length === 0 ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleCreateBoard(
+                                              notebook.id,
+                                              section.id,
+                                            )
+                                          }
+                                          className="ml-6 flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11px] text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+                                        >
+                                          <Plus size={11} />
+                                          <span>Add board to section</span>
+                                        </button>
+                                      ) : (
+                                        boards.map((board) =>
+                                          renderBoardRow(board, 'pl-6', 'tree'),
+                                        )
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+
+                            {isEmpty && (
+                              <div className="ml-3 flex items-center gap-1.5 py-1 text-[11px] text-[var(--text-tertiary)]">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCreateBoard(notebook.id, null)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                  <Plus size={11} />
+                                  <span>New Board</span>
+                                </button>
+                                <span>·</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCreateSection(notebook.id)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                  <FolderPlus size={11} />
+                                  <span>Section</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Sidebar Footer */}
+      <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
+        <span className="font-mono-tech">
+          {tree.totalBoards} {tree.totalBoards === 1 ? 'board' : 'boards'}
+        </span>
+        <div className="flex items-center gap-1">
+          <IconButton
+            label="Import .tessera Board"
+            size="xs"
+            onClick={onImportNativeBoard}
+          >
+            <FolderInput size={12.5} />
+          </IconButton>
+          <IconButton
+            label="Backups & Integrity"
+            size="xs"
+            disabled={!activeBoardId}
+            onClick={() => openModal('backups')}
+          >
+            <Archive size={12.5} />
+          </IconButton>
+        </div>
+      </div>
+
+      {/* Right Resize Handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize library sidebar"
+        onMouseDown={() => {
+          resizingRef.current = true;
+          document.body.style.cursor = 'col-resize';
+        }}
+        className="absolute top-0 right-0 bottom-0 w-1 cursor-col-resize transition-colors hover:bg-[var(--accent-primary)]/40"
+      />
+
+      {/* Context Menu */}
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenu.items}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {/* Customize Notebook Icon & Color Dialog */}
+      {customizingNotebook && (
+        <NotebookCustomizeModal
+          notebook={customizingNotebook}
+          onClose={() => setCustomizingNotebook(null)}
+          onSave={async (icon, accentColor) => {
+            await updateNotebook(customizingNotebook.id, { icon, accentColor });
+            setCustomizingNotebook(null);
+          }}
+        />
+      )}
+
+      {/* Move Board Dialog */}
+      {movingBoard && (
+        <MoveBoardModal
+          board={movingBoard}
+          onClose={() => setMovingBoard(null)}
+          onMove={async (targetNotebookId, targetSectionId) => {
+            await moveBoard({
+              boardId: movingBoard.id,
+              targetNotebookId,
+              targetSectionId,
+            });
+            setMovingBoard(null);
+            addToast({
+              kind: 'success',
+              title: `Moved "${movingBoard.title}"`,
+              durationMs: 2500,
+            });
+          }}
+        />
+      )}
+    </aside>
+  );
+}
+
+function NotebookCustomizeModal({
+  notebook,
+  onClose,
+  onSave,
+}: {
+  notebook: Notebook;
+  onClose: () => void;
+  onSave: (icon: NotebookIcon, accentColor: string) => Promise<void>;
+}) {
+  const [icon, setIcon] = useState<NotebookIcon>(notebook.icon);
+  const [color, setColor] = useState<string>(notebook.accentColor);
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-black/45 p-4"
+      style={{ zIndex: 'var(--z-modal)' }}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-[360px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+          <div className="flex items-center gap-2">
+            <NotebookIconGlyph icon={icon} color={color} size={15} />
+            <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+              Customize "{notebook.name}"
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[4px] p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="space-y-4 p-4">
+          <div>
+            <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+              Icon
+            </div>
+            <div className="grid grid-cols-7 gap-1.5">
+              {NOTEBOOK_ICON_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.label}
+                  onClick={() => setIcon(opt.id)}
+                  className={`flex h-9 items-center justify-center rounded-[6px] border transition-colors ${
+                    icon === opt.id
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  <NotebookIconGlyph
+                    icon={opt.id}
+                    color={icon === opt.id ? color : undefined}
+                    size={15}
+                  />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+              Accent Color
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {NOTEBOOK_ACCENT_COLORS.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => setColor(hex)}
+                  className={`h-6 w-6 rounded-full border transition-transform hover:scale-105 ${
+                    color.toLowerCase() === hex.toLowerCase()
+                      ? 'border-transparent ring-2 ring-[var(--accent-primary)] ring-offset-2 ring-offset-[var(--surface-elevated)]'
+                      : 'border-black/15'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                  title={hex}
+                />
+              ))}
+              <label
+                className="flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                title="Custom accent color"
+              >
+                <span className="font-mono-tech">{color.toUpperCase()}</span>
+                <input
+                  type="color"
+                  value={/^#[0-9a-fA-F]{6}$/.test(color) ? color : '#2563EB'}
+                  onChange={(e) => setColor(e.target.value)}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5 rounded-b-[var(--radius-lg)]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void onSave(icon, color)}
+            className="rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
+          >
+            Save
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MoveBoardModal({
+  board,
+  onClose,
+  onMove,
+}: {
+  board: BoardMeta;
+  onClose: () => void;
+  onMove: (
+    targetNotebookId: string,
+    targetSectionId: string | null,
+  ) => Promise<void>;
+}) {
+  const tree = useLibraryStore((s) => s.tree);
+  const [targetNotebookId, setTargetNotebookId] = useState(board.notebookId);
+  const [targetSectionId, setTargetSectionId] = useState<string | null>(
+    board.sectionId,
+  );
+
+  const selectedNb = tree.notebooks.find(
+    (n) => n.notebook.id === targetNotebookId,
+  );
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-black/45 p-4"
+      style={{ zIndex: 'var(--z-modal)' }}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-[380px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+          <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+            Move "{board.title}"
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[4px] p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="space-y-3 p-4">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+              Destination Notebook
+            </span>
+            <select
+              value={targetNotebookId}
+              onChange={(e) => {
+                setTargetNotebookId(e.target.value);
+                setTargetSectionId(null);
+              }}
+              className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+            >
+              {tree.notebooks.map((n) => (
+                <option key={n.notebook.id} value={n.notebook.id}>
+                  {n.notebook.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+              Section (Optional)
+            </span>
+            <select
+              value={targetSectionId ?? '__direct__'}
+              onChange={(e) =>
+                setTargetSectionId(
+                  e.target.value === '__direct__' ? null : e.target.value,
+                )
+              }
+              className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+            >
+              <option value="__direct__">Direct inside Notebook (no section)</option>
+              {selectedNb?.sections.map((s) => (
+                <option key={s.section.id} value={s.section.id}>
+                  {s.section.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5 rounded-b-[var(--radius-lg)]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void onMove(targetNotebookId, targetSectionId)}
+            className="rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
+          >
+            Move Board
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

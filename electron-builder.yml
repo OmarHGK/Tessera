@@ -7,9 +7,15 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - build/icon.ico
+  - build/icon.png
   - package.json
+  - "!dist/**/*.map"
+  - "!dist-electron/**/*.map"
+  - "!node_modules/**/*"
 asar: true
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -17,12 +23,14 @@ win:
     - target: portable
       arch:
         - x64
-  artifactName: "${productName}-${version}-${arch}-${target}.${ext}"
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Tessera
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  artifactName: "${productName}-${version}-${arch}-Setup.${ext}"
 portable:
-  artifactName: "${productName}-${version}-portable.${ext}"
+  artifactName: "${productName}-${version}-${arch}-Portable.${ext}"

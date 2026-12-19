@@ -1,51 +1,604 @@
-/**
- * Tessera Root Application Shell — Phase 1 Scaffold Placeholder
- *
- * OWNED BY PHASE 2 WORKER: `workspace-ui`
- * Replace this minimal shell with the complete Tessera workspace:
- * frameless titlebar, collapsible Library sidebar (notebooks/sections/boards +
- * drag-and-drop + search + favorites + recents), floating tool dock, 7-pen palette,
- * CanvasViewport integration (`src/engine`), contextual inspector, background presets,
- * export/print preview dialog (`src/export`), settings modal, and focus mode.
- */
-
-import { useEffect, useState } from 'react';
-import { getTesseraAPI } from './services/tesseraClient';
-import type { SystemInfo } from './types/ipc';
+import { AlertTriangle, Archive, FilePlus2, FolderInput, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CanvasContextMenu } from './components/canvas/CanvasContextMenu';
+import { Minimap } from './components/canvas/Minimap';
+import { ViewportControls } from './components/canvas/ViewportControls';
+import { ConfirmDialog } from './components/common/ConfirmDialog';
+import {
+  CrashRecoveryBanner,
+  ToastContainer,
+} from './components/common/ToastContainer';
+import { useKeyboardShortcuts } from './components/hooks/useKeyboardShortcuts';
+import { InspectorPanel } from './components/inspector/InspectorPanel';
+import { Sidebar } from './components/layout/Sidebar';
+import { TopBar } from './components/layout/TopBar';
+import { BackupsDialog } from './components/modals/BackupsDialog';
+import { ExportDialog } from './components/modals/ExportDialog';
+import { ImportPdfDialog } from './components/modals/ImportPdfDialog';
+import { SettingsModal } from './components/modals/SettingsModal';
+import { CanvasToolbar } from './components/toolbar/CanvasToolbar';
+import {
+  CanvasViewport,
+  type CanvasContextMenuEvent,
+  type CanvasController,
+  type CanvasEngineSettings,
+} from './engine';
+import { importImageToBoard, parseNativeBoard } from './export';
+import { getTesseraAPI, isDesktopRuntime } from './services/tesseraClient';
+import {
+  getCanvasController,
+  setCanvasController,
+} from './store/canvasBridge';
+import { useLibraryStore } from './store/libraryStore';
+import { useSettingsStore } from './store/settingsStore';
+import { useWorkspaceStore } from './store/workspaceStore';
+import type { Point } from './types/document';
 
 export default function App() {
-  const [info, setInfo] = useState<SystemInfo | null>(null);
+  const activeDocument = useWorkspaceStore((s) => s.activeDocument);
+  const loadingBoard = useWorkspaceStore((s) => s.loadingBoard);
+  const loadError = useWorkspaceStore((s) => s.loadError);
+  const toolState = useWorkspaceStore((s) => s.toolState);
+  const selectedObjectIds = useWorkspaceStore((s) => s.selectedObjectIds);
 
+  const openBoard = useWorkspaceStore((s) => s.openBoard);
+  const applyDocumentChange = useWorkspaceStore((s) => s.applyDocumentChange);
+  const setSelectedObjectIds = useWorkspaceStore((s) => s.setSelectedObjectIds);
+  const setCamera = useWorkspaceStore((s) => s.setCamera);
+  const setCursorWorld = useWorkspaceStore((s) => s.setCursorWorld);
+  const setHistoryStatus = useWorkspaceStore((s) => s.setHistoryStatus);
+  const setActiveTool = useWorkspaceStore((s) => s.setActiveTool);
+  const setInlineEditingObjectId = useWorkspaceStore(
+    (s) => s.setInlineEditingObjectId,
+  );
+  const setLastPenDiagnostic = useWorkspaceStore((s) => s.setLastPenDiagnostic);
+  const setWindowMaximized = useWorkspaceStore((s) => s.setWindowMaximized);
+  const openImportPdfModal = useWorkspaceStore((s) => s.openImportPdfModal);
+  const openModal = useWorkspaceStore((s) => s.openModal);
+  const addToast = useWorkspaceStore((s) => s.addToast);
+
+  const settings = useSettingsStore((s) => s.settings);
+  const loadSettings = useSettingsStore((s) => s.loadSettings);
+  const loadTree = useLibraryStore((s) => s.loadTree);
+  const createBoard = useLibraryStore((s) => s.createBoard);
+  const createNotebook = useLibraryStore((s) => s.createNotebook);
+
+  const [bootstrapped, setBootstrapped] = useState(false);
+  const [canvasContextMenu, setCanvasContextMenu] =
+    useState<CanvasContextMenuEvent | null>(null);
+  const [dragOverCanvas, setDragOverCanvas] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const imageFileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImagePosRef = useRef<Point | null>(null);
+
+  // Global keyboard shortcuts & clipboard paste
+  useKeyboardShortcuts({ searchInputRef });
+
+  // Bootstrap Settings + Library + Initial Board
   useEffect(() => {
-    void getTesseraAPI()
-      .system.getInfo()
-      .then((res) => setInfo(res));
-  }, []);
+    let cancelled = false;
+
+    const init = async () => {
+      try {
+        const loadedSettings = await loadSettings();
+        if (cancelled) return;
+
+        const ws = useWorkspaceStore.getState();
+        ws.setSidebarOpen(loadedSettings.sidebarBehavior.defaultOpen);
+        ws.setSidebarWidth(loadedSettings.sidebarBehavior.width);
+        ws.setInspectorOpen(loadedSettings.sidebarBehavior.inspectorOpen);
+        ws.setInspectorWidth(loadedSettings.sidebarBehavior.inspectorWidth);
+        ws.setMinimapVisible(loadedSettings.canvasDefaults.showMinimap);
+        ws.hydratePensFromSettings(loadedSettings.penDefaults);
+
+        const tree = await loadTree();
+        if (cancelled) return;
+
+        const allBoards = useLibraryStore.getState().getAllBoards();
+        const preferred =
+          loadedSettings.lastOpenedBoardId &&
+          allBoards.some((b) => b.id === loadedSettings.lastOpenedBoardId)
+            ? loadedSettings.lastOpenedBoardId
+            : tree.recentBoards[0]?.id ?? allBoards[0]?.id ?? null;
+
+        if (preferred) {
+          await openBoard(preferred);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          addToast({
+            kind: 'error',
+            title: 'Initialization error',
+            description:
+              err instanceof Error
+                ? err.message
+                : 'Failed to initialize workspace',
+          });
+        }
+      } finally {
+        if (!cancelled) setBootstrapped(true);
+      }
+    };
+
+    void init();
+
+    const api = getTesseraAPI();
+    void api.window.isMaximized().then((m) => setWindowMaximized(m));
+    const unsubMax = api.window.onMaximizedChange((m) => setWindowMaximized(m));
+
+    const handleBeforeUnload = () => {
+      void useWorkspaceStore.getState().flushSave();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      cancelled = true;
+      unsubMax();
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      setCanvasController(null);
+    };
+  }, [loadSettings, loadTree, openBoard, setWindowMaximized, addToast]);
+
+  const engineSettings = useMemo<CanvasEngineSettings>(
+    () => ({
+      canvasDefaults: settings.canvasDefaults,
+      pressureSensitivity: settings.pressureSensitivity,
+      zoomBehavior: settings.zoomBehavior,
+    }),
+    [
+      settings.canvasDefaults,
+      settings.pressureSensitivity,
+      settings.zoomBehavior,
+    ],
+  );
+
+  // Image Import Helper
+  const insertImageBytes = useCallback(
+    async (
+      bytes: Uint8Array,
+      mimeType: string,
+      fileName: string,
+      worldPos?: Point,
+    ) => {
+      const ws = useWorkspaceStore.getState();
+      if (!ws.activeDocument) return;
+      try {
+        const api = getTesseraAPI();
+        const target = worldPos ?? { x: ws.camera.x, y: ws.camera.y };
+        const imgObj = await importImageToBoard(
+          bytes,
+          mimeType,
+          fileName,
+          target,
+          api,
+          'image',
+        );
+        getCanvasController()?.insertObjects([imgObj], {
+          select: true,
+          label: 'Insert Image',
+        });
+        addToast({
+          kind: 'success',
+          title: `Inserted "${fileName}"`,
+          durationMs: 2500,
+        });
+      } catch (err) {
+        addToast({
+          kind: 'error',
+          title: 'Image import failed',
+          description: err instanceof Error ? err.message : 'Unsupported image',
+        });
+      }
+    },
+    [addToast],
+  );
+
+  const handleImportImage = useCallback(
+    async (targetWorldPos?: Point) => {
+      pendingImagePosRef.current = targetWorldPos ?? null;
+      if (isDesktopRuntime()) {
+        const api = getTesseraAPI();
+        const paths = await api.dialogs.openFile({
+          title: 'Insert Image onto Board',
+          filters: [
+            {
+              name: 'Images',
+              extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'],
+            },
+          ],
+          multiSelections: true,
+        });
+        if (!paths || paths.length === 0) return;
+        for (let i = 0; i < paths.length; i++) {
+          const loaded = await api.dialogs.readFileBytes(paths[i]);
+          if (loaded) {
+            const basePos = targetWorldPos ?? {
+              x: useWorkspaceStore.getState().camera.x,
+              y: useWorkspaceStore.getState().camera.y,
+            };
+            await insertImageBytes(loaded.data, loaded.mimeType, loaded.fileName, {
+              x: basePos.x + i * 32,
+              y: basePos.y + i * 32,
+            });
+          }
+        }
+      } else {
+        imageFileInputRef.current?.click();
+      }
+    },
+    [insertImageBytes],
+  );
+
+  const handleImportNativeBoard = useCallback(async () => {
+    const lib = useLibraryStore.getState();
+    let targetNotebookId =
+      lib.activeNotebookId ?? lib.tree.notebooks[0]?.notebook.id;
+    if (!targetNotebookId) {
+      const nb = await createNotebook({
+        name: 'Workspace',
+        icon: 'compass',
+        accentColor: '#2563EB',
+      });
+      targetNotebookId = nb.id;
+    }
+
+    if (isDesktopRuntime()) {
+      const api = getTesseraAPI();
+      const paths = await api.dialogs.openFile({
+        title: 'Import .tessera Board',
+        filters: [{ name: 'Tessera Board', extensions: ['tessera', 'json'] }],
+      });
+      if (!paths || paths.length === 0) return;
+      try {
+        const meta = await api.board.importNative(
+          paths[0],
+          targetNotebookId,
+          lib.activeSectionId,
+        );
+        await loadTree();
+        await openBoard(meta.id);
+        addToast({
+          kind: 'success',
+          title: `Imported "${meta.title}"`,
+        });
+      } catch (err) {
+        addToast({
+          kind: 'error',
+          title: 'Failed to import .tessera board',
+          description: err instanceof Error ? err.message : 'Invalid file',
+        });
+      }
+    } else {
+      nativeFileInputRef.current?.click();
+    }
+  }, [createNotebook, loadTree, openBoard, addToast]);
+
+  const handleQuickCreateBoard = async () => {
+    const lib = useLibraryStore.getState();
+    let nbId = lib.activeNotebookId ?? lib.tree.notebooks[0]?.notebook.id;
+    if (!nbId) {
+      const nb = await createNotebook({
+        name: 'Workspace',
+        icon: 'compass',
+        accentColor: '#2563EB',
+      });
+      nbId = nb.id;
+    }
+    const meta = await createBoard({
+      notebookId: nbId,
+      sectionId: null,
+      title: 'Untitled Board',
+      background: { ...settings.defaultBackground },
+    });
+    await openBoard(meta.id);
+  };
+
+  // Drag-and-drop external images or PDFs directly onto the infinite canvas
+  const handleCanvasDrop = async (e: React.DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    setDragOverCanvas(false);
+    if (!activeDocument) return;
+
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length === 0) return;
+
+    const controller = getCanvasController();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dropWorldPos = controller
+      ? controller.screenToWorld({
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top,
+        })
+      : { x: useWorkspaceStore.getState().camera.x, y: useWorkspaceStore.getState().camera.y };
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (
+        file.type === 'application/pdf' ||
+        file.name.toLowerCase().endsWith('.pdf')
+      ) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        openImportPdfModal({ bytes, fileName: file.name });
+        return;
+      }
+      if (file.type.startsWith('image/')) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await insertImageBytes(bytes, file.type, file.name, {
+          x: dropWorldPos.x + i * 28,
+          y: dropWorldPos.y + i * 28,
+        });
+      }
+    }
+  };
+
+  const handleControllerReady = useCallback(
+    (controller: CanvasController | null) => {
+      setCanvasController(controller);
+    },
+    [],
+  );
 
   return (
-    <div className="flex h-screen w-screen flex-col bg-[var(--surface-app)] text-[var(--text-primary)]">
-      <header className="app-drag flex h-[var(--titlebar-height)] items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-sidebar)] px-4">
-        <div className="flex items-center gap-2.5">
-          <img src="./tessera-icon.svg" alt="Tessera" className="h-5 w-5" />
-          <span className="text-[13px] font-semibold tracking-tight">Tessera</span>
-          <span className="text-[12px] text-[var(--text-tertiary)]">
-            Think without boundaries
-          </span>
-        </div>
-        <div className="app-no-drag font-mono-tech text-[11px] text-[var(--text-tertiary)]">
-          {info ? `${info.runtime} · v${info.appVersion}` : 'Initializing…'}
-        </div>
-      </header>
-      <main className="flex flex-1 items-center justify-center bg-[var(--surface-canvas-shell)]">
-        <div className="tessera-float rounded-[var(--radius-lg)] px-6 py-5 text-center">
-          <h1 className="text-[15px] font-semibold tracking-tight">
-            Tessera Workspace Ready
-          </h1>
-          <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
-            Phase 1 scaffold and contracts verified.
-          </p>
-        </div>
-      </main>
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--surface-app)] text-[var(--text-primary)]">
+      {/* Hidden browser file inputs for non-Electron fallback */}
+      <input
+        ref={imageFileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          const files = Array.from(e.target.files ?? []);
+          const base = pendingImagePosRef.current ?? {
+            x: useWorkspaceStore.getState().camera.x,
+            y: useWorkspaceStore.getState().camera.y,
+          };
+          for (let i = 0; i < files.length; i++) {
+            const f = files[i];
+            const bytes = new Uint8Array(await f.arrayBuffer());
+            await insertImageBytes(bytes, f.type || 'image/png', f.name, {
+              x: base.x + i * 28,
+              y: base.y + i * 28,
+            });
+          }
+          pendingImagePosRef.current = null;
+          e.target.value = '';
+        }}
+      />
+
+      <input
+        ref={nativeFileInputRef}
+        type="file"
+        accept=".tessera,.json,application/json"
+        className="hidden"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          try {
+            const text = await file.text();
+            const parsedDoc = parseNativeBoard(text);
+            const lib = useLibraryStore.getState();
+            let nbId =
+              lib.activeNotebookId ?? lib.tree.notebooks[0]?.notebook.id;
+            if (!nbId) {
+              const nb = await createNotebook({
+                name: 'Workspace',
+                icon: 'compass',
+                accentColor: '#2563EB',
+              });
+              nbId = nb.id;
+            }
+            const meta = await createBoard({
+              notebookId: nbId,
+              sectionId: lib.activeSectionId,
+              title: parsedDoc.title,
+              background: parsedDoc.background,
+              tags: parsedDoc.metadata.tags,
+            });
+            await getTesseraAPI().board.save({
+              ...parsedDoc,
+              id: meta.id,
+              title: meta.title,
+            });
+            await loadTree();
+            await openBoard(meta.id);
+            addToast({
+              kind: 'success',
+              title: `Imported "${meta.title}"`,
+            });
+          } catch (err) {
+            addToast({
+              kind: 'error',
+              title: 'Invalid .tessera file',
+              description: err instanceof Error ? err.message : 'Unable to parse',
+            });
+          }
+        }}
+      />
+
+      {/* Frameless Desktop Header */}
+      <TopBar
+        onImportImage={() => void handleImportImage()}
+        onImportPdf={() => openImportPdfModal()}
+        onImportNativeBoard={() => void handleImportNativeBoard()}
+      />
+
+      {/* Crash / Corruption Recovery Notice Banner */}
+      <CrashRecoveryBanner />
+
+      {/* Main 3-Column Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Library Sidebar */}
+        <Sidebar
+          searchInputRef={searchInputRef}
+          onImportNativeBoard={() => void handleImportNativeBoard()}
+        />
+
+        {/* Center Infinite Canvas Stage */}
+        <main
+          className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface-canvas-shell)]"
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              setDragOverCanvas(true);
+            }
+          }}
+          onDragLeave={() => setDragOverCanvas(false)}
+          onDrop={(e) => void handleCanvasDrop(e)}
+        >
+          {!bootstrapped || loadingBoard ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-[var(--text-secondary)]">
+              <RefreshCw
+                size={18}
+                className="animate-spin text-[var(--accent-primary)]"
+              />
+              <span className="text-[12.5px]">Loading workspace…</span>
+            </div>
+          ) : loadError ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="tessera-float max-w-[400px] rounded-[var(--radius-lg)] p-6 text-center">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-[var(--status-danger-soft)] text-[var(--status-danger)]">
+                  <AlertTriangle size={18} />
+                </div>
+                <h2 className="mt-3 text-[14px] font-semibold text-[var(--text-primary)]">
+                  Unable to Load Board
+                </h2>
+                <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                  {loadError}
+                </p>
+                <div className="mt-4 flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openModal('backups')}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                  >
+                    <Archive size={13} />
+                    <span>Inspect Backups</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickCreateBoard()}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--accent-primary)] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
+                  >
+                    <FilePlus2 size={13} />
+                    <span>New Board</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : activeDocument ? (
+            <>
+              <CanvasViewport
+                key={activeDocument.id}
+                document={activeDocument}
+                toolState={toolState}
+                settings={engineSettings}
+                selectedIds={selectedObjectIds}
+                className="h-full w-full"
+                onDocumentChange={(doc, meta) =>
+                  applyDocumentChange(doc, { markDirty: meta.dirty })
+                }
+                onSelectionChange={setSelectedObjectIds}
+                onCameraChange={setCamera}
+                onCursorWorldMove={setCursorWorld}
+                onHistoryChange={(h) =>
+                  setHistoryStatus({
+                    canUndo: h.canUndo,
+                    canRedo: h.canRedo,
+                    undoLabel: h.undoLabel ?? undefined,
+                    redoLabel: h.redoLabel ?? undefined,
+                  })
+                }
+                onContextMenu={(evt) => setCanvasContextMenu(evt)}
+                onToolAutoSwitch={(tool) => setActiveTool(tool)}
+                onPenDiagnostics={(sample) => setLastPenDiagnostic(sample)}
+                onInlineEditChange={(id) => setInlineEditingObjectId(id)}
+                onRequestImageInsert={(worldPos) =>
+                  void handleImportImage(worldPos)
+                }
+                onControllerReady={handleControllerReady}
+              />
+
+              {/* Floating Tool Dock + Contextual Bars */}
+              <CanvasToolbar
+                onImportImage={() => void handleImportImage()}
+                onImportPdf={() => openImportPdfModal()}
+              />
+
+              {/* Bottom-Left Navigation & Zoom HUD */}
+              <ViewportControls />
+
+              {/* Bottom-Right Interactive Minimap */}
+              <Minimap />
+
+              {/* Canvas Right-Click Context Menu */}
+              <CanvasContextMenu
+                event={canvasContextMenu}
+                onClose={() => setCanvasContextMenu(null)}
+              />
+
+              {/* File Drop Zone Visual Cue */}
+              {dragOverCanvas && (
+                <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--accent-primary)] bg-[var(--accent-soft)]">
+                  <div className="rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 py-3 text-[13px] font-medium text-[var(--text-primary)] shadow-[var(--shadow-md)]">
+                    Drop image or PDF to place onto "{activeDocument.title}"
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            /* Empty Workspace State */
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="tessera-float max-w-[380px] rounded-[var(--radius-lg)] p-6 text-center">
+                <img
+                  src="./tessera-icon.svg"
+                  alt="Tessera"
+                  className="mx-auto h-9 w-9"
+                />
+                <h1 className="mt-3 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+                  Tessera
+                </h1>
+                <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
+                  Think without boundaries. Create a fresh infinite board or
+                  import a local `.tessera` document to begin.
+                </p>
+                <div className="mt-4 flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickCreateBoard()}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
+                  >
+                    <FilePlus2 size={13.5} />
+                    <span>New Board</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleImportNativeBoard()}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                  >
+                    <FolderInput size={13.5} />
+                    <span>Import .tessera</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* Right Contextual Properties & Surface Inspector */}
+        <InspectorPanel />
+      </div>
+
+      {/* Modals & Notifications */}
+      <ExportDialog />
+      <ImportPdfDialog />
+      <BackupsDialog />
+      <SettingsModal />
+      <ConfirmDialog />
+      <ToastContainer />
     </div>
   );
 }

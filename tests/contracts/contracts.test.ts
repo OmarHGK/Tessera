@@ -67,5 +67,16 @@ describe('Tessera Phase 1 Contracts & Browser Bridge', () => {
     const searchResults = await api.library.search({ query: 'Raft' });
     expect(searchResults).toHaveLength(1);
     expect(searchResults[0].board.id).toBe(board.id);
+
+    // Verify nested DeepPartial<AppSettings> updates on interface-typed settings
+    const updatedSettings = await api.settings.update({
+      sidebarBehavior: { inspectorOpen: false },
+      canvasDefaults: { snapToGrid: true },
+      penDefaults: { fountain: { size: 4.5, taper: { end: 0.5 } } },
+    });
+    expect(updatedSettings.sidebarBehavior.inspectorOpen).toBe(false);
+    expect(updatedSettings.canvasDefaults.snapToGrid).toBe(true);
+    expect(updatedSettings.penDefaults.fountain.size).toBe(4.5);
+    expect(updatedSettings.penDefaults.fountain.taper.end).toBe(0.5);
   });
 });

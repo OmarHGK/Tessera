@@ -9,6 +9,7 @@
  */
 
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
 import {
@@ -63,6 +64,9 @@ function inferMimeType(filePath: string): string {
 }
 
 function getDefaultStorageRoot(): string {
+  if (process.env.TESSERA_STORAGE_ROOT) {
+    return path.resolve(process.env.TESSERA_STORAGE_ROOT);
+  }
   return path.join(app.getPath('documents'), 'Tessera');
 }
 
@@ -388,13 +392,24 @@ function registerIpcHandlers(storage: StorageService): void {
   });
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(process.resourcesPath ?? '', 'icon.ico'),
+  ];
+  return candidates.find((p) => p && existsSync(p));
+}
+
 function createMainWindow(): BrowserWindow {
+  const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 960,
     minHeight: 620,
     title: 'Tessera — Think without boundaries',
+    icon: iconPath,
     frame: false,
     titleBarStyle: 'hidden',
     backgroundColor: '#f4f4f2',

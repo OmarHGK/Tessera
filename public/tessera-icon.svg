@@ -1,8 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
-  <rect width="256" height="256" rx="56" fill="#171B24" />
-  <rect x="40" y="40" width="76" height="76" rx="14" fill="#2563EB" />
-  <rect x="132" y="40" width="84" height="76" rx="14" fill="#2E3748" stroke="#4F86F7" stroke-width="4" />
-  <rect x="40" y="132" width="84" height="84" rx="14" fill="#232A38" stroke="#64748B" stroke-width="4" />
-  <rect x="140" y="132" width="76" height="84" rx="14" fill="#E2E8F0" />
-  <path d="M158 174L174 158L198 182" stroke="#171B24" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1F2532" />
+      <stop offset="100%" stop-color="#151922" />
+    </linearGradient>
+    <linearGradient id="cobalt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="54" fill="url(#bg)" stroke="#2A3242" stroke-width="3" />
+  <rect x="40" y="40" width="76" height="76" rx="14" fill="url(#cobalt)" />
+  <rect x="132" y="40" width="84" height="76" rx="14" fill="#232B3A" stroke="#4F86F7" stroke-width="4.4" />
+  <path d="M152 78H196M174 58V98" stroke="#4F86F7" stroke-opacity="0.45" stroke-width="4" stroke-linecap="round" />
+  <rect x="40" y="132" width="84" height="84" rx="14" fill="#1D2330" stroke="#5C6B82" stroke-width="4.4" />
+  <circle cx="68" cy="160" r="3.6" fill="#64748B" />
+  <circle cx="96" cy="160" r="3.6" fill="#64748B" />
+  <circle cx="68" cy="188" r="3.6" fill="#64748B" />
+  <circle cx="96" cy="188" r="3.6" fill="#64748B" />
+  <rect x="140" y="132" width="76" height="84" rx="14" fill="#E8EDF3" />
+  <path d="M157 178L173 161L197 185" stroke="#151922" stroke-width="10.4" stroke-linecap="round" stroke-linejoin="round" />
 </svg>

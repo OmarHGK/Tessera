@@ -1,15 +1,177 @@
 /**
- * Tessera Infinite Canvas Engine — Phase 1 Entrypoint Placeholder
+ * Tessera Infinite Canvas Engine — Public Entrypoint
  *
- * OWNED BY PHASE 2 WORKER: `canvas-engine`
- * Implements:
- * - 3-layer HTML5 Canvas 2D renderer (Background, Static Scene via RBush, Live-Ink overlay)
- * - 7-pen Windows Ink pressure/tilt/taper stroke engine
- * - Unified rendering & editing for all 10 CanvasObject types
- * - Hit-testing, selection/lasso/marquee, transform handles, snapping & smart guides
- * - Connector port binding & live routing (straight / elbow / curved)
- * - Undo/Redo command stack & clipboard
- * - React `<CanvasViewport />` component and imperative controller
+ * Exports:
+ * - Camera & world coordinate transforms
+ * - Geometry, bounds & smart snapping helpers
+ * - RBush SpatialIndex for O(log n) culling & queries
+ * - 7-pen Windows Ink pressure/spline/outline engine
+ * - Connector port binding & routing (straight / elbow / curved)
+ * - Background, object & board Canvas 2D renderers + AssetImageCache
+ * - Hit-testing (point, marquee, lasso, stroke eraser, handles)
+ * - Reversible CommandHistory & CanvasCommand implementations
+ * - 3-layer React `<CanvasViewport />` component & imperative `CanvasController`
  */
 
 export const ENGINE_VERSION = '0.1.0';
+
+// Public types
+export type {
+  AnchorPortPosition,
+  AssetImageResolver,
+  AssetImageSource,
+  BackgroundRenderOptions,
+  CameraLimits,
+  CanvasCommand,
+  CanvasContextMenuEvent,
+  CanvasController,
+  CanvasDocumentChangeMeta,
+  CanvasEngineSettings,
+  CanvasViewportProps,
+  ConnectorRouteResult,
+  HistoryState,
+  HitTestOptions,
+  MinimapRenderOptions,
+  MinimapTransform,
+  ObjectRenderContext,
+  PenDiagnosticSample,
+  RenderBoardOptions,
+  StrokeOutlineOptions,
+  StrokeOutlineResult,
+  StrokeSample,
+  ViewportSize,
+} from './types';
+
+// Camera & world coordinate math
+export {
+  DEFAULT_CAMERA_LIMITS,
+  DEFAULT_MAX_ZOOM,
+  DEFAULT_MIN_ZOOM,
+  clampZoom,
+  fitBounds,
+  fitBoundsToViewport,
+  getViewportWorldBounds,
+  isCameraEqual,
+  panCameraByScreenDelta,
+  resetCamera,
+  resetView,
+  screenToWorld,
+  worldToScreen,
+  zoomAtScreenPoint,
+} from './camera';
+
+// Geometry, bounds & snapping
+export type { SmartSnapResult, SnapGuide } from './geometry';
+export {
+  boundsIntersect,
+  computeDocumentBounds,
+  computeObjectsBounds,
+  computeSelectionBounds,
+  computeSmartSnap,
+  expandBounds,
+  getObjectWorldAABB,
+  getRotatedAABB,
+  getRotatedRectCorners,
+  localToWorldPoint,
+  normalizeBounds,
+  pointInBounds,
+  pointInPolygon,
+  pointToSegmentDistance,
+  polygonBounds,
+  polygonIntersectsBounds,
+  polylineIntersectsPolygon,
+  polylineIntersectsSegment,
+  rotatePoint,
+  segmentsIntersect,
+  snapValue,
+  unionBounds,
+  worldToLocalPoint,
+} from './geometry';
+
+// RBush Spatial Index
+export type { SpatialItem } from './spatialIndex';
+export { SpatialIndex } from './spatialIndex';
+
+// Windows Ink & 7-Pen Drawing Engine
+export {
+  computePointerVelocity,
+  evaluatePressureCurve,
+  interpolateSplinePoints,
+  smoothInkPoints,
+} from './strokes/pressure';
+export {
+  buildStrokeOutlineDetailed,
+  buildStrokeOutlinePolygon,
+  createInkObjectFromPoints,
+} from './strokes/outlineBuilder';
+export type { InkRenderOptions } from './strokes/strokeRenderer';
+export {
+  getCachedStrokeOutline,
+  isDarkColor,
+  renderInkStrokeToCanvas,
+  renderLiveStrokeToCanvas,
+} from './strokes/strokeRenderer';
+
+// Connector Port Binding & Dynamic Routing
+export {
+  computeConnectorRoute,
+  findNearestAnchorPort,
+  getObjectAnchorPorts,
+  resolveEndpointWorldPosition,
+  syncBoundConnectors,
+} from './connectors';
+
+// Backgrounds, Assets & Unified Object/Board Renderers
+export { renderBackgroundToCanvas } from './backgroundRenderer';
+export { AssetImageCache } from './renderers/assetCache';
+export {
+  renderArrowhead,
+  renderBoardToCanvas,
+  renderObjectToCanvas,
+  wrapTextLines,
+} from './renderers/objectRenderer';
+export { renderBoardMinimap } from './minimapRenderer';
+
+// Hit-Testing & Handles
+export type {
+  ResizeHandleDirection,
+  SelectionHandleHit,
+} from './hitTest';
+export {
+  getSelectionHandlePositions,
+  hitTestEraserSegment,
+  hitTestLasso,
+  hitTestMarquee,
+  hitTestObjectAtPoint,
+  hitTestPoint,
+  hitTestSelectionHandles,
+} from './hitTest';
+
+// Reversible Command History
+export type {
+  DeletedObjectRecord,
+  ObjectPatchEntry,
+  ObjectTransformEntry,
+  ObjectTransformSnapshot,
+  ReorderDirection,
+  ReorderPlacement,
+} from './history/commands';
+export {
+  AddObjectsCommand,
+  BatchCommand,
+  DeleteObjectsCommand,
+  GroupCommand,
+  ReorderObjectsCommand,
+  TransformObjectsCommand,
+  UngroupCommand,
+  UpdateBackgroundCommand,
+  UpdateObjectsCommand,
+  captureTransformSnapshot,
+  createDeleteWithConnectorsCommand,
+  createMoveWithConnectorsCommand,
+  createTransformWithConnectorsCommand,
+} from './history/commands';
+export { CommandHistory } from './history/CommandHistory';
+
+// 3-Layer Infinite Canvas Viewport Component
+export { CanvasViewport } from './CanvasViewport';
