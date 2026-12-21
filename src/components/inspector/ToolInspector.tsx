@@ -1,3 +1,5 @@
+import { Pencil, Plus } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
@@ -7,7 +9,16 @@ import type {
   ShapeKind,
   StrokeStyle,
 } from '../../types/document';
-import { isInkTool } from '../../types/tools';
+import {
+  DEFAULT_PEN_PINNED_COLORS,
+  isInkTool,
+  MAX_PEN_PINNED_COLORS,
+  normalizeHexColor,
+} from '../../types/tools';
+import {
+  PenPinnedColorsEditor,
+  pickNextColorToPin,
+} from '../common/PenPinnedColorsEditor';
 import { PressureCurveEditor } from '../common/PressureCurveEditor';
 import {
   ColorSwatchPicker,
@@ -38,8 +49,38 @@ export function ToolInspector() {
 
   const canvasDefaults = useSettingsStore((s) => s.settings.canvasDefaults);
   const updateSettings = useSettingsStore((s) => s.updateSettings);
+  const updatePenPinnedColor = useSettingsStore((s) => s.updatePenPinnedColor);
+  const addPenPinnedColor = useSettingsStore((s) => s.addPenPinnedColor);
+  const removePenPinnedColor = useSettingsStore((s) => s.removePenPinnedColor);
+  const resetPenPinnedColors = useSettingsStore((s) => s.resetPenPinnedColors);
 
   const { activeTool } = toolState;
+  const penTool: InkToolPreset = isInkTool(activeTool)
+    ? activeTool
+    : toolState.lastInkTool;
+  const pen = toolState.pens[penTool];
+  const penPinnedColors =
+    toolState.penPinnedColors?.[penTool] ?? DEFAULT_PEN_PINNED_COLORS[penTool];
+
+  const [editingPinnedColors, setEditingPinnedColors] = useState(false);
+  const [editingSlotIndex, setEditingSlotIndex] = useState(0);
+
+  const formattedPenColor = pen.color.toUpperCase();
+  const [inkHexDraft, setInkHexDraft] = useState(formattedPenColor);
+  const [inkHexFocused, setInkHexFocused] = useState(false);
+
+  useEffect(() => {
+    if (!inkHexFocused) {
+      setInkHexDraft(formattedPenColor);
+    }
+  }, [formattedPenColor, inkHexFocused]);
+
+  useEffect(() => {
+    const activeIdx = penPinnedColors.findIndex(
+      (c) => c.toLowerCase() === pen.color.toLowerCase(),
+    );
+    setEditingSlotIndex(activeIdx >= 0 ? activeIdx : 0);
+  }, [penTool]);
 
   // Eraser inspector
   if (activeTool === 'eraser') {
@@ -340,11 +381,25 @@ export function ToolInspector() {
   }
 
   // Default: 7-Pen Drawing Inspector (active ink tool or lastInkTool)
-  const penTool: InkToolPreset = isInkTool(activeTool)
-    ? activeTool
-    : toolState.lastInkTool;
-  const pen = toolState.pens[penTool];
+  const penMeta = PEN_META.find((p) => p.id === penTool) ?? PEN_META[0];
   const nibAngleDeg = Math.round(((pen.nibAngle ?? 0) * 180) / Math.PI);
+  const safePenHex = normalizeHexColor(pen.color) ?? '#1C2430';
+  const canPinMore = penPinnedColors.length < MAX_PEN_PINNED_COLORS;
+  const isCurrentColorPinned = penPinnedColors.some(
+    (c) => c.toUpperCase() === safePenHex.toUpperCase(),
+  );
+
+  const commitInkHexDraft = (rawInput: string) => {
+    const trimmed = rawInput.trim();
+    const withHash = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+    const normalized = normalizeHexColor(withHash);
+    if (normalized) {
+      updatePenSettings(penTool, { color: normalized });
+      setInkHexDraft(normalized);
+    } else {
+      setInkHexDraft(formattedPenColor);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -376,11 +431,179 @@ export function ToolInspector() {
 
       {/* Color & Stroke Geometry */}
       <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
-        <ColorSwatchPicker
-          label="Ink Color"
-          value={pen.color}
-          onChange={(color) => updatePenSettings(penTool, { color })}
-        />
+        <div className="space-y-2">
+          {/* Active Ink Color Picker & Hex Input */}
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-[var(--text-secondary)]">
+              Ink Color
+            </span>
+            <div className="flex items-center gap-1.5">
+              <label
+                className="relative h-4 w-4 cursor-pointer overflow-hidden rounded-[4px] border border-[var(--border-strong)]"
+                style={{ backgroundColor: safePenHex }}
+                title="Pick custom ink color"
+              >
+                <input
+                  type="color"
+                  value={safePenHex}
+                  onChange={(e) =>
+                    updatePenSettings(penTool, {
+                      color: e.target.value.toUpperCase(),
+                    })
+                  }
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </label>
+              <input
+                type="text"
+                value={inkHexDraft}
+                onFocus={() => setInkHexFocused(true)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setInkHexDraft(next);
+                  const trimmed = next.trim();
+                  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+                    updatePenSettings(penTool, {
+                      color: trimmed.toUpperCase(),
+                    });
+                  }
+                }}
+                onBlur={() => {
+                  setInkHexFocused(false);
+                  commitInkHexDraft(inkHexDraft);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    setInkHexDraft(formattedPenColor);
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="font-mono-tech w-[68px] rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-input)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+                aria-label="Ink Color hex color"
+              />
+            </div>
+          </div>
+
+          {/* Per-Pen Pinned Colors Strip or Inline Editor */}
+          {editingPinnedColors ? (
+            <PenPinnedColorsEditor
+              penTool={penTool}
+              penLabel={penMeta.shortLabel}
+              activeColor={pen.color}
+              pinnedColors={penPinnedColors}
+              initialSlotIndex={editingSlotIndex}
+              compact
+              onSelectActiveColor={(color) =>
+                updatePenSettings(penTool, { color })
+              }
+              onUpdateSlot={(index, color) => {
+                void updatePenPinnedColor(penTool, index, color);
+              }}
+              onAddSlot={(color) => {
+                void addPenPinnedColor(penTool, color);
+              }}
+              onRemoveSlot={(index) => {
+                void removePenPinnedColor(penTool, index);
+              }}
+              onReset={() => {
+                void resetPenPinnedColors(penTool);
+              }}
+              onClose={() => setEditingPinnedColors(false)}
+            />
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-medium text-[var(--text-tertiary)]">
+                  Pinned for {penMeta.shortLabel}
+                </span>
+                <div className="flex items-center gap-1">
+                  {!isCurrentColorPinned && canPinMore && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void addPenPinnedColor(penTool, safePenHex);
+                      }}
+                      aria-label={`Pin current color for ${penMeta.shortLabel}`}
+                      title={`Pin ${safePenHex} to ${penMeta.shortLabel}`}
+                      className="inline-flex items-center gap-0.5 rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-soft)]"
+                    >
+                      <Plus size={10} />
+                      <span>Pin</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const activeIdx = penPinnedColors.findIndex(
+                        (c) => c.toLowerCase() === pen.color.toLowerCase(),
+                      );
+                      setEditingSlotIndex(activeIdx >= 0 ? activeIdx : 0);
+                      setEditingPinnedColors(true);
+                    }}
+                    aria-label={`Edit ${penMeta.shortLabel} pinned colors in inspector`}
+                    title={`Edit ${penMeta.shortLabel} pinned colors`}
+                    className="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Pencil size={10} />
+                    <span>Edit</span>
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="inspector-pen-pinned-swatches"
+              >
+                {penPinnedColors.map((hex, index) => {
+                  const active = pen.color.toLowerCase() === hex.toLowerCase();
+                  return (
+                    <button
+                      key={`${penTool}-${index}`}
+                      type="button"
+                      title={`${hex} — click to select, right-click to edit`}
+                      aria-label={`Use ${penMeta.shortLabel} pinned color ${hex}`}
+                      aria-pressed={active}
+                      onClick={() => updatePenSettings(penTool, { color: hex })}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setEditingSlotIndex(index);
+                        setEditingPinnedColors(true);
+                      }}
+                      className={`h-5 w-5 rounded-[5px] border transition-transform hover:scale-105 ${
+                        active
+                          ? 'border-transparent ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--surface-panel)]'
+                          : 'border-black/15 dark:border-white/15'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  );
+                })}
+                {canPinMore && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextColor = pickNextColorToPin(
+                        pen.color,
+                        penPinnedColors,
+                      );
+                      const nextIndex = penPinnedColors.length;
+                      void addPenPinnedColor(penTool, nextColor);
+                      setEditingSlotIndex(nextIndex);
+                      setEditingPinnedColors(true);
+                    }}
+                    aria-label={`Add pinned color to ${penMeta.shortLabel}`}
+                    title="Add pinned color"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] border border-dashed border-[var(--border-strong)] bg-[var(--surface-panel)] text-[var(--text-tertiary)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                  >
+                    <Plus size={11} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <SliderField
           label="Stroke Width"

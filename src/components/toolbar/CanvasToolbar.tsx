@@ -20,6 +20,7 @@ import {
   Lock,
   Minus,
   MousePointer2,
+  Palette,
   Pen,
   Pencil,
   PenLine,
@@ -37,6 +38,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { getCanvasController } from '../../store/canvasBridge';
+import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
   CanvasObject,
@@ -45,7 +47,12 @@ import type {
   InkToolPreset,
   ShapeKind,
 } from '../../types/document';
-import { DEFAULT_COLOR_SWATCHES, isInkTool } from '../../types/tools';
+import {
+  DEFAULT_COLOR_SWATCHES,
+  DEFAULT_PEN_PINNED_COLORS,
+  isInkTool,
+} from '../../types/tools';
+import { PenPinnedColorsEditor } from '../common/PenPinnedColorsEditor';
 import { Kbd, SegmentedControl, SliderField } from '../common/UiPrimitives';
 
 export const PEN_META: readonly {
@@ -147,6 +154,7 @@ const CONNECTOR_OPTIONS: readonly { style: ConnectorStyle; label: string }[] = [
 
 type OpenPopover =
   | 'pen'
+  | 'penColors'
   | 'eraser'
   | 'shape'
   | 'connector'
@@ -176,7 +184,13 @@ export function CanvasToolbar({
   );
   const updateNodeDefaults = useWorkspaceStore((s) => s.updateNodeDefaults);
 
+  const updatePenPinnedColor = useSettingsStore((s) => s.updatePenPinnedColor);
+  const addPenPinnedColor = useSettingsStore((s) => s.addPenPinnedColor);
+  const removePenPinnedColor = useSettingsStore((s) => s.removePenPinnedColor);
+  const resetPenPinnedColors = useSettingsStore((s) => s.resetPenPinnedColors);
+
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
+  const [editingSlotIndex, setEditingSlotIndex] = useState(0);
   const dockRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -203,6 +217,9 @@ export function CanvasToolbar({
     ? activeTool
     : lastInkTool;
   const activePen = toolState.pens[currentInkTool];
+  const activePenPinnedColors =
+    toolState.penPinnedColors?.[currentInkTool] ??
+    DEFAULT_PEN_PINNED_COLORS[currentInkTool];
   const activePenMeta =
     PEN_META.find((p) => p.id === currentInkTool) ?? PEN_META[0];
   const ActivePenIcon = activePenMeta.icon;
@@ -358,48 +375,110 @@ export function CanvasToolbar({
           </button>
         </div>
       ) : isInkTool(activeTool) ? (
-        <div className="tessera-float pointer-events-auto flex items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1">
-          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-            {activePenMeta.shortLabel}
-          </span>
-          <div className="flex items-center gap-1">
-            {DEFAULT_COLOR_SWATCHES.slice(0, 7).map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                title={hex}
-                onClick={() =>
-                  updatePenSettings(currentInkTool, { color: hex })
+        <div className="pointer-events-auto relative flex flex-col items-center">
+          {openPopover === 'penColors' && (
+            <div className="tessera-float absolute bottom-full left-1/2 mb-2 w-[264px] -translate-x-1/2 rounded-[var(--radius-md)] p-2.5">
+              <PenPinnedColorsEditor
+                penTool={currentInkTool}
+                penLabel={activePenMeta.shortLabel}
+                activeColor={activePen.color}
+                pinnedColors={activePenPinnedColors}
+                initialSlotIndex={editingSlotIndex}
+                onSelectActiveColor={(color) =>
+                  updatePenSettings(currentInkTool, { color })
                 }
-                className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
-                  activePen.color.toLowerCase() === hex.toLowerCase()
-                    ? 'border-transparent ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--surface-panel)]'
-                    : 'border-black/15'
-                }`}
-                style={{ backgroundColor: hex }}
+                onUpdateSlot={(index, color) => {
+                  void updatePenPinnedColor(currentInkTool, index, color);
+                }}
+                onAddSlot={(color) => {
+                  void addPenPinnedColor(currentInkTool, color);
+                }}
+                onRemoveSlot={(index) => {
+                  void removePenPinnedColor(currentInkTool, index);
+                }}
+                onReset={() => {
+                  void resetPenPinnedColors(currentInkTool);
+                }}
+                onClose={() => setOpenPopover(null)}
               />
-            ))}
-          </div>
-          <span className="h-3.5 w-px bg-[var(--border-subtle)]" />
-          <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-            <input
-              type="range"
-              min={0.5}
-              max={currentInkTool === 'highlighter' ? 40 : 24}
-              step={0.5}
-              value={activePen.size}
-              onChange={(e) =>
-                updatePenSettings(currentInkTool, {
-                  size: parseFloat(e.target.value),
-                })
-              }
-              aria-label="Pen stroke size"
-              className="h-1 w-16 cursor-pointer accent-[var(--accent-primary)]"
-            />
-            <span className="font-mono-tech w-9 text-right text-[10.5px] text-[var(--text-primary)]">
-              {activePen.size.toFixed(1)}px
+            </div>
+          )}
+
+          <div
+            className="tessera-float flex items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1"
+            data-testid="ink-quick-bar"
+          >
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+              {activePenMeta.shortLabel}
             </span>
-          </label>
+            <div className="flex items-center gap-1">
+              {activePenPinnedColors.map((hex, index) => (
+                <button
+                  key={`${currentInkTool}-${index}`}
+                  type="button"
+                  title={`${hex} — click to select, right-click to edit`}
+                  aria-label={`Select ${activePenMeta.shortLabel} pinned color ${hex}`}
+                  aria-pressed={
+                    activePen.color.toLowerCase() === hex.toLowerCase()
+                  }
+                  onClick={() =>
+                    updatePenSettings(currentInkTool, { color: hex })
+                  }
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setEditingSlotIndex(index);
+                    setOpenPopover('penColors');
+                  }}
+                  className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
+                    activePen.color.toLowerCase() === hex.toLowerCase()
+                      ? 'border-transparent ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--surface-panel)]'
+                      : 'border-black/15'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+              <button
+                type="button"
+                title={`Edit ${activePenMeta.shortLabel} pinned colors`}
+                aria-label={`Edit ${activePenMeta.shortLabel} pinned colors`}
+                aria-pressed={openPopover === 'penColors'}
+                onClick={() => {
+                  const activeIdx = activePenPinnedColors.findIndex(
+                    (c) => c.toLowerCase() === activePen.color.toLowerCase(),
+                  );
+                  setEditingSlotIndex(activeIdx >= 0 ? activeIdx : 0);
+                  togglePopover('penColors');
+                }}
+                className={`ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-[5px] transition-colors ${
+                  openPopover === 'penColors'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)] ring-1 ring-[var(--accent-border)]'
+                    : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Palette size={11.5} />
+              </button>
+            </div>
+            <span className="h-3.5 w-px bg-[var(--border-subtle)]" />
+            <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+              <input
+                type="range"
+                min={0.5}
+                max={currentInkTool === 'highlighter' ? 40 : 24}
+                step={0.5}
+                value={activePen.size}
+                onChange={(e) =>
+                  updatePenSettings(currentInkTool, {
+                    size: parseFloat(e.target.value),
+                  })
+                }
+                aria-label="Pen stroke size"
+                className="h-1 w-16 cursor-pointer accent-[var(--accent-primary)]"
+              />
+              <span className="font-mono-tech w-9 text-right text-[10.5px] text-[var(--text-primary)]">
+                {activePen.size.toFixed(1)}px
+              </span>
+            </label>
+          </div>
         </div>
       ) : activeTool === 'connector' ? (
         <div className="tessera-float pointer-events-auto flex items-center gap-1.5 rounded-[var(--radius-md)] px-2 py-1">

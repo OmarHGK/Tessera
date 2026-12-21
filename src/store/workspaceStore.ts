@@ -11,13 +11,17 @@ import type {
 import { DEFAULT_CAMERA } from '../types/document';
 import type { BoardMeta } from '../types/library';
 import {
+  createDefaultPenPinnedColors,
   DEFAULT_TOOL_STATE,
   isInkTool,
+  sanitizePenPinnedColors,
+  sanitizePenPinnedColorsForTool,
   type ConnectorToolDefaults,
   type ContainerToolDefaults,
   type EraserSettings,
   type LineToolDefaults,
   type NodeToolDefaults,
+  type PenPinnedColorsMap,
   type PenToolSettings,
   type ShapeToolDefaults,
   type TextToolDefaults,
@@ -157,7 +161,12 @@ export interface WorkspaceStoreState {
   updateNodeDefaults: (patch: Partial<NodeToolDefaults>) => void;
   updateTextDefaults: (patch: Partial<TextToolDefaults>) => void;
   updateContainerDefaults: (patch: Partial<ContainerToolDefaults>) => void;
-  hydratePensFromSettings: (pens: Record<InkToolPreset, PenToolSettings>) => void;
+  hydratePensFromSettings: (
+    pens: Record<InkToolPreset, PenToolSettings>,
+    penPinnedColors?: PenPinnedColorsMap,
+  ) => void;
+  hydratePenPinnedColors: (penPinnedColors: PenPinnedColorsMap) => void;
+  setPenPinnedColorsForTool: (tool: InkToolPreset, colors: string[]) => void;
 
   // Actions: Selection, camera, history
   setSelectedObjectIds: (ids: string[]) => void;
@@ -216,6 +225,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   toolState: {
     ...DEFAULT_TOOL_STATE,
     pens: { ...DEFAULT_TOOL_STATE.pens },
+    penPinnedColors: createDefaultPenPinnedColors(),
   },
   selectedObjectIds: [],
   camera: { ...DEFAULT_CAMERA },
@@ -632,13 +642,39 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     }));
   },
 
-  hydratePensFromSettings: (pens) => {
+  hydratePensFromSettings: (pens, penPinnedColors) => {
     set((state) => ({
       toolState: {
         ...state.toolState,
         pens: {
           ...state.toolState.pens,
           ...pens,
+        },
+        ...(penPinnedColors
+          ? { penPinnedColors: sanitizePenPinnedColors(penPinnedColors) }
+          : {}),
+      },
+    }));
+  },
+
+  hydratePenPinnedColors: (penPinnedColors) => {
+    const sanitized = sanitizePenPinnedColors(penPinnedColors);
+    set((state) => ({
+      toolState: {
+        ...state.toolState,
+        penPinnedColors: sanitized,
+      },
+    }));
+  },
+
+  setPenPinnedColorsForTool: (tool, colors) => {
+    const sanitized = sanitizePenPinnedColorsForTool(tool, colors);
+    set((state) => ({
+      toolState: {
+        ...state.toolState,
+        penPinnedColors: {
+          ...state.toolState.penPinnedColors,
+          [tool]: sanitized,
         },
       },
     }));

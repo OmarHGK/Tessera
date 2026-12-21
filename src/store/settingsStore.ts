@@ -1,13 +1,28 @@
 import { create } from 'zustand';
 import { getTesseraAPI } from '../services/tesseraClient';
-import type { BackgroundPreset, BoardBackground } from '../types/document';
+import type {
+  BackgroundPreset,
+  BoardBackground,
+  InkToolPreset,
+} from '../types/document';
 import type { DeepPartial } from '../types/ipc';
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type AppTheme,
 } from '../types/settings';
+import {
+  createDefaultPenPinnedColors,
+  DEFAULT_PEN_PINNED_COLORS,
+  MAX_PEN_PINNED_COLORS,
+  MIN_PEN_PINNED_COLORS,
+  normalizeHexColor,
+  sanitizePenPinnedColors,
+  sanitizePenPinnedColorsForTool,
+  type PenPinnedColorsMap,
+} from '../types/tools';
 import { createId } from '../utils/documentFactory';
+import { useWorkspaceStore } from './workspaceStore';
 
 export type ResolvedTheme = 'light' | 'dark';
 
@@ -35,6 +50,14 @@ export function applyThemeToDocument(theme: AppTheme): ResolvedTheme {
   return resolved;
 }
 
+function normalizeClientSettings(raw: AppSettings): AppSettings {
+  return {
+    ...DEFAULT_APP_SETTINGS,
+    ...raw,
+    penPinnedColors: sanitizePenPinnedColors(raw?.penPinnedColors),
+  };
+}
+
 export interface SettingsStoreState {
   settings: AppSettings;
   resolvedTheme: ResolvedTheme;
@@ -54,6 +77,21 @@ export interface SettingsStoreState {
     background: BoardBackground,
   ) => Promise<BackgroundPreset>;
   deleteCustomBackgroundPreset: (presetId: string) => Promise<void>;
+  setPenPinnedColors: (
+    tool: InkToolPreset,
+    colors: string[],
+  ) => Promise<string[]>;
+  updatePenPinnedColor: (
+    tool: InkToolPreset,
+    index: number,
+    color: string,
+  ) => Promise<string[]>;
+  addPenPinnedColor: (tool: InkToolPreset, color: string) => Promise<string[]>;
+  removePenPinnedColor: (
+    tool: InkToolPreset,
+    index: number,
+  ) => Promise<string[]>;
+  resetPenPinnedColors: (tool: InkToolPreset) => Promise<string[]>;
   changeStorageLocation: (
     newPath: string,
     migrateExisting: boolean,
@@ -62,9 +100,13 @@ export interface SettingsStoreState {
 }
 
 let systemThemeCleanup: (() => void) | null = null;
+let pinnedColorsMutationSeq = 0;
 
 export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
-  settings: DEFAULT_APP_SETTINGS,
+  settings: {
+    ...DEFAULT_APP_SETTINGS,
+    penPinnedColors: createDefaultPenPinnedColors(),
+  },
   resolvedTheme: resolveAppTheme(DEFAULT_APP_SETTINGS.appTheme),
   loaded: false,
   loading: false,
@@ -75,9 +117,13 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const api = getTesseraAPI();
-      const settings = await api.settings.get();
+      const rawSettings = await api.settings.get();
+      const settings = normalizeClientSettings(rawSettings);
       const resolvedTheme = applyThemeToDocument(settings.appTheme);
       set({ settings, resolvedTheme, loaded: true, loading: false });
+      useWorkspaceStore
+        .getState()
+        .hydratePenPinnedColors(settings.penPinnedColors);
 
       // Attach live system color-scheme listener once
       if (
@@ -108,9 +154,13 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     set({ error: null });
     try {
       const api = getTesseraAPI();
-      const updated = await api.settings.update(patch);
+      const rawUpdated = await api.settings.update(patch);
+      const updated = normalizeClientSettings(rawUpdated);
       const resolvedTheme = applyThemeToDocument(updated.appTheme);
       set({ settings: updated, resolvedTheme });
+      useWorkspaceStore
+        .getState()
+        .hydratePenPinnedColors(updated.penPinnedColors);
       return updated;
     } catch (err) {
       const message =
@@ -138,11 +188,14 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
 
   resetSettings: async () => {
     set({ error: null });
+    pinnedColorsMutationSeq++;
     try {
       const api = getTesseraAPI();
-      const reset = await api.settings.reset();
+      const rawReset = await api.settings.reset();
+      const reset = normalizeClientSettings(rawReset);
       const resolvedTheme = applyThemeToDocument(reset.appTheme);
       set({ settings: reset, resolvedTheme });
+      useWorkspaceStore.getState().hydratePenPinnedColors(reset.penPinnedColors);
       return reset;
     } catch (err) {
       const message =
@@ -176,6 +229,111 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
       (p) => p.id !== presetId,
     );
     await get().updateSettings({ customBackgroundPresets: nextList });
+  },
+
+  setPenPinnedColors: async (tool, colors) => {
+    const sanitizedForTool = sanitizePenPinnedColorsForTool(tool, colors);
+    const currentMap = sanitizePenPinnedColors(get().settings.penPinnedColors);
+    const nextMap: PenPinnedColorsMap = {
+      ...currentMap,
+      [tool]: sanitizedForTool,
+    };
+
+    const mutationSeq = ++pinnedColorsMutationSeq;
+
+    // Optimistic update for responsive color-picker dragging
+    set((state) => ({
+      error: null,
+      settings: {
+        ...state.settings,
+        penPinnedColors: nextMap,
+      },
+    }));
+    useWorkspaceStore.getState().setPenPinnedColorsForTool(tool, sanitizedForTool);
+
+    try {
+      const api = getTesseraAPI();
+      const rawUpdated = await api.settings.update({
+        penPinnedColors: nextMap,
+      });
+      const updated = normalizeClientSettings(rawUpdated);
+      if (mutationSeq === pinnedColorsMutationSeq) {
+        set({ settings: updated });
+        useWorkspaceStore
+          .getState()
+          .hydratePenPinnedColors(updated.penPinnedColors);
+        return updated.penPinnedColors[tool];
+      }
+      return get().settings.penPinnedColors[tool];
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to save pinned pen colors';
+      set({ error: message });
+      throw err;
+    }
+  },
+
+  updatePenPinnedColor: async (tool, index, color) => {
+    const currentMap = sanitizePenPinnedColors(get().settings.penPinnedColors);
+    const currentColors = currentMap[tool];
+    if (index < 0 || index >= currentColors.length) {
+      return currentColors;
+    }
+    const normalized = normalizeHexColor(color);
+    if (!normalized) {
+      return currentColors;
+    }
+
+    const previousColor = currentColors[index];
+    const nextColors = currentColors.map((hex, i) =>
+      i === index ? normalized : hex,
+    );
+
+    // If the edited slot matches the active stroke color for this pen, update it live
+    const ws = useWorkspaceStore.getState();
+    const activePenColor = ws.toolState.pens[tool]?.color;
+    if (
+      activePenColor &&
+      activePenColor.toUpperCase() === previousColor.toUpperCase()
+    ) {
+      ws.updatePenSettings(tool, { color: normalized });
+    }
+
+    return get().setPenPinnedColors(tool, nextColors);
+  },
+
+  addPenPinnedColor: async (tool, color) => {
+    const currentMap = sanitizePenPinnedColors(get().settings.penPinnedColors);
+    const currentColors = currentMap[tool];
+    if (currentColors.length >= MAX_PEN_PINNED_COLORS) {
+      return currentColors;
+    }
+    const normalized = normalizeHexColor(color);
+    if (!normalized) {
+      return currentColors;
+    }
+    return get().setPenPinnedColors(tool, [...currentColors, normalized]);
+  },
+
+  removePenPinnedColor: async (tool, index) => {
+    const currentMap = sanitizePenPinnedColors(get().settings.penPinnedColors);
+    const currentColors = currentMap[tool];
+    if (
+      currentColors.length <= MIN_PEN_PINNED_COLORS ||
+      index < 0 ||
+      index >= currentColors.length
+    ) {
+      return currentColors;
+    }
+    const nextColors = currentColors.filter((_, i) => i !== index);
+    return get().setPenPinnedColors(tool, nextColors);
+  },
+
+  resetPenPinnedColors: async (tool) => {
+    const defaults = [...DEFAULT_PEN_PINNED_COLORS[tool]];
+    return get().setPenPinnedColors(tool, defaults);
   },
 
   changeStorageLocation: async (newPath, migrateExisting) => {
