@@ -15,8 +15,12 @@ import type {
 } from './document';
 import { DEFAULT_BOARD_BACKGROUND } from './document';
 import type { ExportFormat, PdfOrientation, PdfPaperSize } from './export';
-import type { PenToolSettings } from './tools';
-import { DEFAULT_PEN_SETTINGS, DEFAULT_PRESSURE_CURVE } from './tools';
+import type { PenPinnedColorsMap, PenToolSettings } from './tools';
+import {
+  createDefaultPenPinnedColors,
+  DEFAULT_PEN_SETTINGS,
+  DEFAULT_PRESSURE_CURVE,
+} from './tools';
 
 export const SETTINGS_SCHEMA_VERSION = 1 as const;
 
@@ -125,6 +129,7 @@ export interface AppSettings {
   appTheme: AppTheme;
   canvasDefaults: CanvasDefaultSettings;
   penDefaults: Record<InkToolPreset, PenToolSettings>;
+  penPinnedColors: PenPinnedColorsMap;
   pressureSensitivity: PressureSensitivitySettings;
   defaultBackground: BoardBackground;
   customBackgroundPresets: BackgroundPreset[];
@@ -195,6 +200,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     hardwareAcceleration: true,
   },
   penDefaults: DEFAULT_PEN_SETTINGS,
+  penPinnedColors: createDefaultPenPinnedColors(),
   pressureSensitivity: {
     globalCurve: DEFAULT_PRESSURE_CURVE,
     enableTilt: true,

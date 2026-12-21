@@ -279,6 +279,8 @@ export interface ToolState {
   /** Last active ink tool for quick toggle back from eraser/select. */
   lastInkTool: InkToolPreset;
   pens: Record<InkToolPreset, PenToolSettings>;
+  /** Editable pinned/main color swatches per pen instrument. */
+  penPinnedColors: PenPinnedColorsMap;
   quickSlots: PenQuickSlot[];
   colorSwatches: string[];
   eraser: EraserSettings;
@@ -290,6 +292,11 @@ export interface ToolState {
   text: TextToolDefaults;
   container: ContainerToolDefaults;
 }
+
+export type PenPinnedColorsMap = Record<InkToolPreset, string[]>;
+
+export const MIN_PEN_PINNED_COLORS = 1;
+export const MAX_PEN_PINNED_COLORS = 12;
 
 export const DEFAULT_COLOR_SWATCHES: readonly string[] = [
   '#1C2430', // Ink Charcoal
@@ -304,10 +311,150 @@ export const DEFAULT_COLOR_SWATCHES: readonly string[] = [
   '#FACC15', // Highlighter Yellow
 ];
 
+export const DEFAULT_PEN_PINNED_COLORS: Record<InkToolPreset, readonly string[]> = {
+  ballpoint: [
+    '#1C2430', // Ink Charcoal
+    '#2563EB', // Engineering Blue
+    '#BE123C', // Crimson Red
+    '#15803D', // Pine Green
+    '#6D28D9', // Muted Violet
+    '#B45309', // Warm Ochre
+    '#475569', // Technical Slate
+  ],
+  fountain: [
+    '#17253B', // Deep Fountain Navy
+    '#1E3A8A', // Royal Blue-Black
+    '#0F766E', // Drafting Teal
+    '#7F1D1D', // Oxblood Burgundy
+    '#581C87', // Plum Ink
+    '#78350F', // Sepia Brown
+    '#1C2430', // Ink Charcoal
+  ],
+  pencil: [
+    '#343A42', // 2B Graphite
+    '#64748B', // HB Slate
+    '#1C2430', // 6B Charcoal
+    '#2563EB', // Drafting Blue
+    '#B45309', // Warm Ochre
+    '#BE123C', // Vermilion Pencil
+    '#15803D', // Botanical Green
+  ],
+  'mechanical-pencil': [
+    '#2E343D', // Fine Lead
+    '#475569', // Technical Slate
+    '#1C2430', // Dark Lead
+    '#2563EB', // Non-Photo Blue
+    '#0F766E', // Drafting Teal
+    '#C2410C', // Terracotta
+    '#BE123C', // Redline Crimson
+  ],
+  marker: [
+    '#2563EB', // Engineering Blue
+    '#1C2430', // Bold Charcoal
+    '#BE123C', // Crimson Red
+    '#15803D', // Pine Green
+    '#C2410C', // Terracotta Orange
+    '#6D28D9', // Muted Violet
+    '#0F766E', // Drafting Teal
+  ],
+  highlighter: [
+    '#FACC15', // Highlighter Yellow
+    '#4ADE80', // Mint Green
+    '#38BDF8', // Sky Blue
+    '#FB7185', // Rose Pink
+    '#C084FC', // Soft Lavender
+    '#FB923C', // Warm Peach
+  ],
+  brush: [
+    '#181C24', // Sumi Ink
+    '#2563EB', // Cobalt Blue
+    '#0F766E', // Studio Teal
+    '#BE123C', // Crimson Red
+    '#B45309', // Warm Ochre
+    '#6D28D9', // Deep Violet
+    '#15803D', // Forest Green
+  ],
+};
+
+/**
+ * Normalizes a `#RGB` or `#RRGGBB` hex color string into canonical uppercase `#RRGGBB`.
+ * Returns `null` if the input is not a valid hex color.
+ */
+export function normalizeHexColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const shortMatch = /^#([0-9a-fA-F]{3})$/.exec(trimmed);
+  if (shortMatch) {
+    const [r, g, b] = shortMatch[1];
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed.toUpperCase();
+  }
+  return null;
+}
+
+export function createDefaultPenPinnedColors(): PenPinnedColorsMap {
+  return {
+    ballpoint: [...DEFAULT_PEN_PINNED_COLORS.ballpoint],
+    fountain: [...DEFAULT_PEN_PINNED_COLORS.fountain],
+    pencil: [...DEFAULT_PEN_PINNED_COLORS.pencil],
+    'mechanical-pencil': [...DEFAULT_PEN_PINNED_COLORS['mechanical-pencil']],
+    marker: [...DEFAULT_PEN_PINNED_COLORS.marker],
+    highlighter: [...DEFAULT_PEN_PINNED_COLORS.highlighter],
+    brush: [...DEFAULT_PEN_PINNED_COLORS.brush],
+  };
+}
+
+export function sanitizePenPinnedColorsForTool(
+  tool: InkToolPreset,
+  raw: unknown,
+): string[] {
+  if (!Array.isArray(raw)) {
+    return [...DEFAULT_PEN_PINNED_COLORS[tool]];
+  }
+  const normalized: string[] = [];
+  for (const entry of raw) {
+    const hex = normalizeHexColor(entry);
+    if (hex) {
+      normalized.push(hex);
+      if (normalized.length >= MAX_PEN_PINNED_COLORS) break;
+    }
+  }
+  if (normalized.length < MIN_PEN_PINNED_COLORS) {
+    return [...DEFAULT_PEN_PINNED_COLORS[tool]];
+  }
+  return normalized;
+}
+
+export function sanitizePenPinnedColors(raw: unknown): PenPinnedColorsMap {
+  const source =
+    raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const result = createDefaultPenPinnedColors();
+  for (const tool of INK_TOOLS) {
+    result[tool] = sanitizePenPinnedColorsForTool(tool, source[tool]);
+  }
+  return result;
+}
+
+export function arePenPinnedColorsDefault(
+  tool: InkToolPreset,
+  colors: readonly string[],
+): boolean {
+  const defaults = DEFAULT_PEN_PINNED_COLORS[tool];
+  if (colors.length !== defaults.length) return false;
+  return colors.every(
+    (hex, i) => hex.toUpperCase() === defaults[i].toUpperCase(),
+  );
+}
+
 export const DEFAULT_TOOL_STATE: ToolState = {
   activeTool: 'ballpoint',
   lastInkTool: 'ballpoint',
   pens: DEFAULT_PEN_SETTINGS,
+  penPinnedColors: createDefaultPenPinnedColors(),
   quickSlots: [
     { id: 'slot-1', label: 'Ink Black', tool: 'ballpoint', color: '#1C2430', size: 2.2 },
     { id: 'slot-2', label: 'Blue Pen', tool: 'fountain', color: '#2563EB', size: 3.2 },

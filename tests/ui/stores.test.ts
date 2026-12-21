@@ -8,6 +8,15 @@ import {
   type TextObject,
 } from '../../src/types/document';
 import { DEFAULT_APP_SETTINGS } from '../../src/types/settings';
+import {
+  createDefaultPenPinnedColors,
+  DEFAULT_PEN_PINNED_COLORS,
+  DEFAULT_PEN_SETTINGS,
+  DEFAULT_TOOL_STATE,
+  INK_TOOLS,
+  MAX_PEN_PINNED_COLORS,
+  MIN_PEN_PINNED_COLORS,
+} from '../../src/types/tools';
 
 function resetAllStores() {
   useLibraryStore.setState({
@@ -27,7 +36,10 @@ function resetAllStores() {
   });
 
   useSettingsStore.setState({
-    settings: { ...DEFAULT_APP_SETTINGS },
+    settings: {
+      ...DEFAULT_APP_SETTINGS,
+      penPinnedColors: createDefaultPenPinnedColors(),
+    },
     resolvedTheme: 'light',
     loaded: false,
     loading: false,
@@ -47,6 +59,11 @@ function resetAllStores() {
     isDirty: false,
     isDrawing: false,
     autosaveDebounceMs: 100,
+    toolState: {
+      ...DEFAULT_TOOL_STATE,
+      pens: { ...DEFAULT_TOOL_STATE.pens },
+      penPinnedColors: createDefaultPenPinnedColors(),
+    },
     selectedObjectIds: [],
     activeModal: null,
     exportModalContext: null,
@@ -286,5 +303,115 @@ describe('Tessera Zustand Stores', () => {
     expect(useSettingsStore.getState().settings.storageLocation).toBe(
       'D:/MyTesseraVault',
     );
+  });
+
+  it('manages editable per-pen-type pinned colors, active stroke sync, bounds, and selective reset', async () => {
+    const settingsStore = useSettingsStore.getState();
+    await settingsStore.loadSettings();
+
+    // Every pen type initializes with its own defaults starting with its default pen color
+    for (const tool of INK_TOOLS) {
+      const pinned = useSettingsStore.getState().settings.penPinnedColors[tool];
+      expect(pinned.length).toBeGreaterThanOrEqual(MIN_PEN_PINNED_COLORS);
+      expect(pinned).toEqual([...DEFAULT_PEN_PINNED_COLORS[tool]]);
+      expect(pinned[0].toUpperCase()).toBe(
+        DEFAULT_PEN_SETTINGS[tool].color.toUpperCase(),
+      );
+      expect(useWorkspaceStore.getState().toolState.penPinnedColors[tool]).toEqual(
+        pinned,
+      );
+    }
+
+    // Editing slot 0 (which matches active ballpoint color) updates active stroke color live
+    expect(useWorkspaceStore.getState().toolState.pens.ballpoint.color).toBe(
+      '#1C2430',
+    );
+    await settingsStore.updatePenPinnedColor('ballpoint', 0, '#0f766e');
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.ballpoint[0],
+    ).toBe('#0F766E');
+    expect(
+      useWorkspaceStore.getState().toolState.penPinnedColors.ballpoint[0],
+    ).toBe('#0F766E');
+    expect(useWorkspaceStore.getState().toolState.pens.ballpoint.color).toBe(
+      '#0F766E',
+    );
+
+    // Editing an INACTIVE slot does NOT overwrite the active stroke color
+    await settingsStore.updatePenPinnedColor('ballpoint', 1, '#abc');
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.ballpoint[1],
+    ).toBe('#AABBCC');
+    expect(useWorkspaceStore.getState().toolState.pens.ballpoint.color).toBe(
+      '#0F766E',
+    );
+
+    // Other pen types remain completely independent
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.highlighter,
+    ).toEqual([...DEFAULT_PEN_PINNED_COLORS.highlighter]);
+
+    // Adding a pinned color to highlighter appends and persists
+    const initialHlLen = DEFAULT_PEN_PINNED_COLORS.highlighter.length;
+    await settingsStore.addPenPinnedColor('highlighter', '#ff00aa');
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.highlighter,
+    ).toHaveLength(initialHlLen + 1);
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.highlighter[
+        initialHlLen
+      ],
+    ).toBe('#FF00AA');
+
+    // Invalid hex color is safely ignored
+    await settingsStore.addPenPinnedColor('highlighter', 'not-a-hex');
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.highlighter,
+    ).toHaveLength(initialHlLen + 1);
+
+    // Enforces MAX_PEN_PINNED_COLORS upper bound
+    for (let i = 0; i < MAX_PEN_PINNED_COLORS + 4; i++) {
+      await settingsStore.addPenPinnedColor(
+        'marker',
+        `#${String(i).padStart(2, '0')}AA55`,
+      );
+    }
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.marker,
+    ).toHaveLength(MAX_PEN_PINNED_COLORS);
+
+    // Enforces MIN_PEN_PINNED_COLORS (1) lower bound when removing
+    await settingsStore.setPenPinnedColors('pencil', ['#112233', '#445566']);
+    await settingsStore.removePenPinnedColor('pencil', 1);
+    expect(useSettingsStore.getState().settings.penPinnedColors.pencil).toEqual([
+      '#112233',
+    ]);
+    await settingsStore.removePenPinnedColor('pencil', 0);
+    expect(useSettingsStore.getState().settings.penPinnedColors.pencil).toEqual([
+      '#112233',
+    ]);
+
+    // Resetting one pen type restores ONLY that pen type
+    await settingsStore.resetPenPinnedColors('ballpoint');
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.ballpoint,
+    ).toEqual([...DEFAULT_PEN_PINNED_COLORS.ballpoint]);
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.pencil,
+    ).toEqual(['#112233']);
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.highlighter,
+    ).toContain('#FF00AA');
+
+    // Full settings reset restores all pen types and syncs workspaceStore
+    await settingsStore.resetSettings();
+    for (const tool of INK_TOOLS) {
+      expect(
+        useSettingsStore.getState().settings.penPinnedColors[tool],
+      ).toEqual([...DEFAULT_PEN_PINNED_COLORS[tool]]);
+      expect(
+        useWorkspaceStore.getState().toolState.penPinnedColors[tool],
+      ).toEqual([...DEFAULT_PEN_PINNED_COLORS[tool]]);
+    }
   });
 });

@@ -8,6 +8,13 @@ import {
   type BoardDocument,
   type CanvasObject,
 } from '../../src/types/document';
+import { SETTINGS_SCHEMA_VERSION } from '../../src/types/settings';
+import {
+  INK_TOOLS,
+  MAX_PEN_PINNED_COLORS,
+  MIN_PEN_PINNED_COLORS,
+  normalizeHexColor,
+} from '../../src/types/tools';
 import {
   createId,
   normalizeBoardBackground,
@@ -302,4 +309,99 @@ export function validateNotebookDefaultBackground(
   value: unknown,
 ): BoardBackground | undefined {
   return normalizeBoardBackground(value);
+}
+
+// ---------------------------------------------------------------------------
+// AppSettings & Pen Pinned Colors Validation
+// ---------------------------------------------------------------------------
+
+export interface SettingsValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
+const VALID_APP_THEMES = new Set(['light', 'dark', 'system']);
+const VALID_INK_TOOL_SET = new Set<string>(INK_TOOLS);
+
+/**
+ * Validates a `penPinnedColors` record, verifying tool keys, slot bounds
+ * (`MIN_PEN_PINNED_COLORS..MAX_PEN_PINNED_COLORS`), and valid `#RGB`/`#RRGGBB` hex colors.
+ */
+export function validatePenPinnedColors(
+  value: unknown,
+): SettingsValidationResult {
+  const errors: string[] = [];
+  if (!isPlainObject(value)) {
+    return {
+      valid: false,
+      errors: ['"penPinnedColors" must be a plain object keyed by pen type'],
+    };
+  }
+
+  for (const [key, entry] of Object.entries(value)) {
+    if (!VALID_INK_TOOL_SET.has(key)) {
+      errors.push(`Unknown pen type in "penPinnedColors": "${key}"`);
+      continue;
+    }
+    if (!Array.isArray(entry)) {
+      errors.push(`"penPinnedColors.${key}" must be an array of hex color strings`);
+      continue;
+    }
+    if (entry.length < MIN_PEN_PINNED_COLORS) {
+      errors.push(
+        `"penPinnedColors.${key}" must contain at least ${MIN_PEN_PINNED_COLORS} color`,
+      );
+    }
+    if (entry.length > MAX_PEN_PINNED_COLORS) {
+      errors.push(
+        `"penPinnedColors.${key}" cannot exceed ${MAX_PEN_PINNED_COLORS} colors`,
+      );
+    }
+    entry.forEach((item, index) => {
+      if (normalizeHexColor(item) === null) {
+        errors.push(
+          `"penPinnedColors.${key}[${index}]" is not a valid hex color: ${String(item)}`,
+        );
+      }
+    });
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Validates an unknown parsed settings object.
+ * Missing optional fields (such as `penPinnedColors` in legacy settings files)
+ * are treated as valid for backward-compatible migration.
+ */
+export function validateAppSettings(value: unknown): SettingsValidationResult {
+  const errors: string[] = [];
+  if (!isPlainObject(value)) {
+    return { valid: false, errors: ['Settings root must be a JSON object'] };
+  }
+
+  if (
+    value.schemaVersion !== undefined &&
+    value.schemaVersion !== SETTINGS_SCHEMA_VERSION
+  ) {
+    errors.push(
+      `Unsupported settings schemaVersion: ${String(value.schemaVersion)} (expected ${SETTINGS_SCHEMA_VERSION})`,
+    );
+  }
+
+  if (
+    value.appTheme !== undefined &&
+    (typeof value.appTheme !== 'string' || !VALID_APP_THEMES.has(value.appTheme))
+  ) {
+    errors.push(`Invalid "appTheme": ${String(value.appTheme)}`);
+  }
+
+  if (value.penPinnedColors !== undefined) {
+    const pinnedResult = validatePenPinnedColors(value.penPinnedColors);
+    if (!pinnedResult.valid) {
+      errors.push(...pinnedResult.errors);
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
 }

@@ -12,6 +12,7 @@ import {
   SETTINGS_SCHEMA_VERSION,
   type AppSettings,
 } from '../../src/types/settings';
+import { sanitizePenPinnedColors } from '../../src/types/tools';
 import {
   formatFilenameTimestamp,
   pathExists,
@@ -58,6 +59,7 @@ export function normalizeSettings(
 
   return {
     ...merged,
+    penPinnedColors: sanitizePenPinnedColors(merged.penPinnedColors),
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     storageLocation: path.resolve(storageRoot),
   };
@@ -98,6 +100,7 @@ export async function saveSettingsToDisk(
 ): Promise<AppSettings> {
   const normalized: AppSettings = {
     ...structuredClone(settings),
+    penPinnedColors: sanitizePenPinnedColors(settings.penPinnedColors),
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     storageLocation: path.resolve(storageRoot),
   };

@@ -4,10 +4,20 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createStorageService } from '../../electron/storage';
 import { detectImageDimensions } from '../../electron/storage/imageDimensions';
+import { normalizeSettings } from '../../electron/storage/settingsStore';
+import {
+  validateAppSettings,
+  validatePenPinnedColors,
+} from '../../electron/storage/validation';
 import type { StorageService } from '../../electron/types';
 import type { ImageObject } from '../../src/types/document';
 import type { DeepPartial } from '../../src/types/ipc';
 import { DEFAULT_APP_SETTINGS, type AppSettings } from '../../src/types/settings';
+import {
+  DEFAULT_PEN_PINNED_COLORS,
+  INK_TOOLS,
+  MAX_PEN_PINNED_COLORS,
+} from '../../src/types/tools';
 
 const tempDirs: string[] = [];
 const openServices: StorageService[] = [];
@@ -419,5 +429,113 @@ describe('Tessera Storage — Image Dimensions, Local Assets, Settings & Storage
     const freshTree = await svc2.library.getTree();
     expect(freshTree.notebooks).toHaveLength(1);
     expect(freshTree.notebooks[0].notebook.name).toBe('Workspace');
+  });
+
+  it('validates, persists, sanitizes, and backward-compatibly migrates per-pen pinned colors in settings.json', async () => {
+    // 1. Validation helpers
+    expect(
+      validatePenPinnedColors({
+        ballpoint: ['#1C2430', '#abc'],
+        highlighter: ['#FACC15'],
+      }),
+    ).toEqual({ valid: true, errors: [] });
+
+    const invalidPinned = validatePenPinnedColors({
+      ballpoint: [],
+      highlighter: ['#FACC15', 'not-a-color', '123456'],
+      marker: Array.from(
+        { length: MAX_PEN_PINNED_COLORS + 1 },
+        (_, i) => `#${String(i).padStart(6, '0')}`,
+      ),
+      unknownPen: ['#000000'],
+    });
+    expect(invalidPinned.valid).toBe(false);
+    expect(invalidPinned.errors.length).toBeGreaterThanOrEqual(5);
+
+    // Legacy settings without `penPinnedColors` still pass schema validation
+    expect(
+      validateAppSettings({
+        schemaVersion: 1,
+        appTheme: 'dark',
+      }).valid,
+    ).toBe(true);
+
+    // 2. Backward-compatible migration of a legacy settings.json lacking `penPinnedColors`
+    const { storageRoot, userDataPath } = await createTempEnv();
+    await fs.mkdir(path.join(storageRoot, 'Settings'), { recursive: true });
+    const legacySettings = {
+      schemaVersion: 1,
+      appTheme: 'dark',
+      canvasDefaults: { snapToGrid: true },
+    };
+    await fs.writeFile(
+      path.join(storageRoot, 'Settings', 'settings.json'),
+      JSON.stringify(legacySettings, null, 2),
+      'utf8',
+    );
+
+    const svc1 = await openStorage(storageRoot, userDataPath);
+    const migrated = await svc1.settings.get();
+    expect(migrated.appTheme).toBe('dark');
+    expect(migrated.canvasDefaults.snapToGrid).toBe(true);
+    for (const tool of INK_TOOLS) {
+      expect(migrated.penPinnedColors[tool]).toEqual([
+        ...DEFAULT_PEN_PINNED_COLORS[tool],
+      ]);
+    }
+
+    // 3. Persist custom per-pen pinned colors across restart
+    const updated = await svc1.settings.update({
+      penPinnedColors: {
+        ballpoint: ['#0f766e', '#e11d48'],
+        highlighter: ['#fef08a', '#bbf7d0', '#bfdbfe'],
+      },
+    });
+    expect(updated.penPinnedColors.ballpoint).toEqual(['#0F766E', '#E11D48']);
+    expect(updated.penPinnedColors.highlighter).toEqual([
+      '#FEF08A',
+      '#BBF7D0',
+      '#BFDBFE',
+    ]);
+    expect(updated.penPinnedColors.fountain).toEqual([
+      ...DEFAULT_PEN_PINNED_COLORS.fountain,
+    ]);
+    await svc1.close();
+
+    const svc2 = await openStorage(storageRoot, userDataPath);
+    const reloaded = await svc2.settings.get();
+    expect(reloaded.penPinnedColors.ballpoint).toEqual(['#0F766E', '#E11D48']);
+    expect(reloaded.penPinnedColors.highlighter).toEqual([
+      '#FEF08A',
+      '#BBF7D0',
+      '#BFDBFE',
+    ]);
+    expect(reloaded.penPinnedColors.fountain).toEqual([
+      ...DEFAULT_PEN_PINNED_COLORS.fountain,
+    ]);
+    await svc2.close();
+
+    // 4. Sanitization of partially malformed penPinnedColors entries
+    const sanitized = normalizeSettings(
+      {
+        penPinnedColors: {
+          ballpoint: ['#abc', 'invalid', '#123456'],
+          pencil: [],
+          marker: Array.from(
+            { length: MAX_PEN_PINNED_COLORS + 5 },
+            (_, i) => `#${String(i).padStart(2, '0')}1122`,
+          ),
+        },
+      },
+      storageRoot,
+    );
+    expect(sanitized.penPinnedColors.ballpoint).toEqual(['#AABBCC', '#123456']);
+    expect(sanitized.penPinnedColors.pencil).toEqual([
+      ...DEFAULT_PEN_PINNED_COLORS.pencil,
+    ]);
+    expect(sanitized.penPinnedColors.marker).toHaveLength(MAX_PEN_PINNED_COLORS);
+    expect(sanitized.penPinnedColors.brush).toEqual([
+      ...DEFAULT_PEN_PINNED_COLORS.brush,
+    ]);
   });
 });
