@@ -29,7 +29,7 @@ import { isDarkColor, isVisibleColor, parseCssColor, rgbaToHex } from './color';
 import {
   buildArrowheadGeometry,
   buildDiagramNodeGeometry,
-  buildInkOutlinePolygonLocal,
+  buildInkOutlineLocalDetailed,
   buildRegularPolygonPoints,
   buildShapePathCommands,
   computeBackgroundPrimitives,
@@ -219,14 +219,21 @@ function renderArrowheadSvg(
 }
 
 function renderInkSvg(obj: InkObject, bgIsDark: boolean): string {
-  const localPoly = buildInkOutlinePolygonLocal(obj);
+  const { polygon: localPoly, meanSampleOpacity } = buildInkOutlineLocalDetailed(obj);
   if (localPoly.length === 0) return '';
   const worldPoly = localPoly.map((pt) => ({ x: obj.x + pt.x, y: obj.y + pt.y }));
   const d = pathCommandsToSvgD(polygonToPathCommands(worldPoly, true));
+  const isHighlighter = obj.toolPreset === 'highlighter';
   const useMultiply =
-    (obj.blendMode === 'multiply' || obj.toolPreset === 'highlighter') && !bgIsDark;
+    (obj.blendMode === 'multiply' || isHighlighter) &&
+    obj.blendMode !== 'normal' &&
+    !bgIsDark;
   const blendAttr = useMultiply ? ' style="mix-blend-mode:multiply"' : '';
-  return `<path d="${d}" ${colorAttrs(obj.color, 'fill')} stroke="none"${blendAttr} />`;
+  const extraOpacity =
+    !isHighlighter && obj.toolPreset !== 'marker' && meanSampleOpacity < 0.999
+      ? ` opacity="${formatNum(meanSampleOpacity, 3)}"`
+      : '';
+  return `<path d="${d}" ${colorAttrs(obj.color, 'fill')} stroke="none"${extraOpacity}${blendAttr} />`;
 }
 
 function renderShapeSvg(obj: ShapeObject): string {

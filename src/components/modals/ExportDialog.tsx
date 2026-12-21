@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  assetToDataUrl,
   computePdfPreviewInfo,
   createApiAssetResolver,
   exportBatchFromLibrary,
@@ -66,8 +67,8 @@ export function ExportDialog() {
   // Shared scope
   const [scope, setScope] = useState<ExportScope>('entire-board');
 
-  // PDF options
-  const [layoutMode, setLayoutMode] = useState<PdfLayoutMode>('fit-to-page');
+  // PDF options — default to Microsoft Whiteboard-style full-bleed zero-margin single page
+  const [layoutMode, setLayoutMode] = useState<PdfLayoutMode>('whiteboard');
   const [paperSize, setPaperSize] = useState<PdfPaperSize>(
     exportPrefs.defaultPdfPaperSize,
   );
@@ -76,13 +77,13 @@ export function ExportDialog() {
   const [orientation, setOrientation] = useState<PdfOrientation>(
     exportPrefs.defaultPdfOrientation,
   );
-  const [marginMm, setMarginMm] = useState(12);
+  const [marginMm, setMarginMm] = useState(0);
   const [tileScale, setTileScale] = useState(1.0);
   const [tileOverlapMm, setTileOverlapMm] = useState(0);
   const [includeBgPdf, setIncludeBgPdf] = useState(
     exportPrefs.defaultIncludeBackground,
   );
-  const [showPageNumbers, setShowPageNumbers] = useState(true);
+  const [showPageNumbers, setShowPageNumbers] = useState(false);
   const [showCropMarks, setShowCropMarks] = useState(false);
 
   // PNG options
@@ -115,6 +116,10 @@ export function ExportDialog() {
 
   const [exporting, setExporting] = useState(false);
   const [resultMessage, setResultMessage] = useState<string | null>(null);
+  const [previewImages, setPreviewImages] = useState<
+    ReadonlyMap<string, CanvasImageSource>
+  >(() => new Map());
+  const previewBitmapsRef = useRef<ImageBitmap[]>([]);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Initialize dialog state when opened
@@ -207,6 +212,128 @@ export function ExportDialog() {
     return computePdfPreviewInfo(activeDocument, pdfOptions, selectedObjectIds);
   }, [activeDocument, activeModal, pdfOptions, selectedObjectIds]);
 
+  // Stable sorted list of referenced image asset IDs so autosave or non-image edits
+  // never tear down or re-decode preview bitmaps unnecessarily.
+  const previewAssetIdsKey = useMemo(() => {
+    if (activeModal !== 'export' || tab !== 'pdf' || !activeDocument) return '';
+    const ids = new Set<string>();
+    if (activeDocument.background.backgroundImageAssetId) {
+      ids.add(activeDocument.background.backgroundImageAssetId);
+    }
+    for (const obj of Object.values(activeDocument.objects)) {
+      if (obj.visible && obj.type === 'image' && obj.assetId) {
+        ids.add(obj.assetId);
+      }
+    }
+    return Array.from(ids).sort().join('\0');
+  }, [activeModal, tab, activeDocument]);
+
+  // Close any remaining ImageBitmaps strictly on component unmount.
+  useEffect(() => {
+    return () => {
+      for (const bmp of previewBitmapsRef.current) {
+        try {
+          bmp.close();
+        } catch {
+          // Ignore already-closed bitmaps
+        }
+      }
+      previewBitmapsRef.current = [];
+    };
+  }, []);
+
+  // Resolve and decode board image assets (images, screenshots, imported PDF pages, background image)
+  // so the Live Page Preview matches the actual exported PDF rather than showing grey boxes.
+  // Old ImageBitmaps are closed ONLY after state is swapped so `renderPdfPreview` never reads a detached bitmap.
+  useEffect(() => {
+    const closeBitmaps = (bitmaps: ImageBitmap[]) => {
+      for (const bmp of bitmaps) {
+        try {
+          bmp.close();
+        } catch {
+          // Ignore already-closed bitmaps
+        }
+      }
+    };
+
+    if (!previewAssetIdsKey) {
+      const stale = previewBitmapsRef.current;
+      previewBitmapsRef.current = [];
+      setPreviewImages((prev) => (prev.size === 0 ? prev : new Map()));
+      if (stale.length > 0) {
+        // Defer closing until after React commits the empty map
+        queueMicrotask(() => closeBitmaps(stale));
+      }
+      return;
+    }
+
+    const assetIds = previewAssetIdsKey.split('\0');
+    let cancelled = false;
+    const newlyDecodedBitmaps: ImageBitmap[] = [];
+    const resolver = createApiAssetResolver(getTesseraAPI());
+
+    const decodeAll = async () => {
+      const loaded = new Map<string, CanvasImageSource>();
+      await Promise.all(
+        assetIds.map(async (id) => {
+          try {
+            const resolved = await resolver(id);
+            if (!resolved || cancelled) return;
+            if (
+              typeof createImageBitmap === 'function' &&
+              typeof Blob !== 'undefined'
+            ) {
+              try {
+                const copy = new Uint8Array(resolved.data);
+                const blob = new Blob([copy.buffer], {
+                  type: resolved.mimeType || 'image/png',
+                });
+                const bmp = await createImageBitmap(blob);
+                if (cancelled) {
+                  bmp.close();
+                  return;
+                }
+                newlyDecodedBitmaps.push(bmp);
+                loaded.set(id, bmp);
+                return;
+              } catch {
+                // Fall back to HTMLImageElement below
+              }
+            }
+            if (typeof Image !== 'undefined') {
+              const img = await new Promise<HTMLImageElement | null>((resolve) => {
+                const el = new Image();
+                el.onload = () => resolve(el);
+                el.onerror = () => resolve(null);
+                el.src = assetToDataUrl(resolved);
+              });
+              if (img && !cancelled) {
+                loaded.set(id, img);
+              }
+            }
+          } catch {
+            // Skip unreadable asset cleanly
+          }
+        }),
+      );
+      if (cancelled) {
+        closeBitmaps(newlyDecodedBitmaps);
+        return;
+      }
+      const previousBitmaps = previewBitmapsRef.current;
+      previewBitmapsRef.current = newlyDecodedBitmaps;
+      setPreviewImages(loaded);
+      if (previousBitmaps.length > 0) {
+        queueMicrotask(() => closeBitmaps(previousBitmaps));
+      }
+    };
+
+    void decodeAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [previewAssetIdsKey]);
+
   // Live PDF preview canvas render
   useEffect(() => {
     if (activeModal !== 'export' || tab !== 'pdf' || !activeDocument) return;
@@ -218,11 +345,17 @@ export function ExportDialog() {
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
     try {
-      renderPdfPreview(canvas, activeDocument, pdfOptions, selectedObjectIds);
+      renderPdfPreview(
+        canvas,
+        activeDocument,
+        pdfOptions,
+        selectedObjectIds,
+        previewImages,
+      );
     } catch {
       // Safe guard in jsdom environments without full 2D canvas
     }
-  }, [activeModal, tab, activeDocument, pdfOptions, selectedObjectIds]);
+  }, [activeModal, tab, activeDocument, pdfOptions, selectedObjectIds, previewImages]);
 
   if (activeModal !== 'export') return null;
 
@@ -586,74 +719,84 @@ export function ExportDialog() {
                   }}
                 />
 
-                <SectionHeader title="Pagination" />
+                <SectionHeader title="Page Layout" />
                 <SegmentedControl
                   size="xs"
                   value={layoutMode}
                   options={[
-                    { value: 'fit-to-page', label: 'Fit to Page' },
+                    { value: 'whiteboard', label: 'Whiteboard' },
+                    { value: 'fit-to-page', label: 'Fit Paper' },
                     { value: 'tile-pages', label: 'Tile Pages' },
                   ]}
                   onChange={setLayoutMode}
                 />
 
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-[var(--text-secondary)]">
-                      Paper Size
-                    </span>
-                    <select
-                      value={paperSize}
-                      onChange={(e) =>
-                        setPaperSize(e.target.value as PdfPaperSize)
-                      }
-                      className="h-7 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none"
-                    >
-                      <option value="A4">A4</option>
-                      <option value="A3">A3</option>
-                      <option value="Letter">Letter</option>
-                      <option value="Legal">Legal</option>
-                      <option value="custom">Custom (mm)</option>
-                    </select>
-                  </label>
+                {layoutMode === 'whiteboard' ? (
+                  <p className="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    Single full-bleed page sized to match your board content with
+                    no wasted margins.
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          Paper Size
+                        </span>
+                        <select
+                          value={paperSize}
+                          onChange={(e) =>
+                            setPaperSize(e.target.value as PdfPaperSize)
+                          }
+                          className="h-7 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none"
+                        >
+                          <option value="A4">A4</option>
+                          <option value="A3">A3</option>
+                          <option value="Letter">Letter</option>
+                          <option value="Legal">Legal</option>
+                          <option value="custom">Custom (mm)</option>
+                        </select>
+                      </label>
 
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-[var(--text-secondary)]">
-                      Orientation
-                    </span>
-                    <select
-                      value={orientation}
-                      onChange={(e) =>
-                        setOrientation(e.target.value as PdfOrientation)
-                      }
-                      className="h-7 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none"
-                    >
-                      <option value="auto">Auto</option>
-                      <option value="portrait">Portrait</option>
-                      <option value="landscape">Landscape</option>
-                    </select>
-                  </label>
-                </div>
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          Orientation
+                        </span>
+                        <select
+                          value={orientation}
+                          onChange={(e) =>
+                            setOrientation(e.target.value as PdfOrientation)
+                          }
+                          className="h-7 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none"
+                        >
+                          <option value="auto">Auto</option>
+                          <option value="portrait">Portrait</option>
+                          <option value="landscape">Landscape</option>
+                        </select>
+                      </label>
+                    </div>
 
-                {paperSize === 'custom' && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <NumberField
-                      label="W"
-                      value={customWidthMm}
-                      min={50}
-                      max={1200}
-                      unit="mm"
-                      onChange={setCustomWidthMm}
-                    />
-                    <NumberField
-                      label="H"
-                      value={customHeightMm}
-                      min={50}
-                      max={1200}
-                      unit="mm"
-                      onChange={setCustomHeightMm}
-                    />
-                  </div>
+                    {paperSize === 'custom' && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <NumberField
+                          label="W"
+                          value={customWidthMm}
+                          min={50}
+                          max={1200}
+                          unit="mm"
+                          onChange={setCustomWidthMm}
+                        />
+                        <NumberField
+                          label="H"
+                          value={customHeightMm}
+                          min={50}
+                          max={1200}
+                          unit="mm"
+                          onChange={setCustomHeightMm}
+                        />
+                      </div>
+                    )}
+                  </>
                 )}
 
                 <SliderField

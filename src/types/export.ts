@@ -16,7 +16,7 @@ export type PdfPaperSize = 'A4' | 'A3' | 'Letter' | 'Legal' | 'custom';
 
 export type PdfOrientation = 'portrait' | 'landscape' | 'auto';
 
-export type PdfLayoutMode = 'fit-to-page' | 'tile-pages';
+export type PdfLayoutMode = 'whiteboard' | 'fit-to-page' | 'tile-pages';
 
 /** Standard paper dimensions in millimeters (portrait orientation). */
 export const PDF_PAPER_DIMENSIONS_MM: Record<
@@ -48,7 +48,7 @@ export interface PdfExportOptions {
   customHeightMm?: number;
   orientation: PdfOrientation;
   includeBackground: boolean;
-  /** Page margin in millimeters on all sides (e.g. 10 or 12). */
+  /** Page margin in millimeters on all sides (defaults to 0 for full-bleed export). */
   marginMm: number;
   /** Overlap between adjacent tiled pages in millimeters when layoutMode === 'tile-pages'. */
   tileOverlapMm?: number;

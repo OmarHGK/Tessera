@@ -28,7 +28,7 @@ import { isDarkColor, isVisibleColor, parseCssColor } from './color';
 import {
   buildArrowheadGeometry,
   buildDiagramNodeGeometry,
-  buildInkOutlinePolygonLocal,
+  buildInkOutlineLocalDetailed,
   buildRoundedRectPath,
   buildShapePathCommands,
   computeBackgroundPrimitives,
@@ -334,11 +334,26 @@ function drawInk2D(
   obj: InkObject,
   bgIsDark: boolean,
 ): void {
-  const poly = buildInkOutlinePolygonLocal(obj);
-  if (poly.length === 0) return;
+  const { polygon: poly, meanSampleOpacity } = buildInkOutlineLocalDetailed(obj);
+  if (poly.length < 2) return;
   ctx.save();
-  if ((obj.blendMode === 'multiply' || obj.toolPreset === 'highlighter') && !bgIsDark) {
-    ctx.globalCompositeOperation = 'multiply';
+  const isHighlighter = obj.toolPreset === 'highlighter';
+  if (isHighlighter) {
+    if (bgIsDark) {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = Math.min(0.45, Math.max(0.24, ctx.globalAlpha));
+    } else if (obj.blendMode !== 'normal') {
+      ctx.globalCompositeOperation = 'multiply';
+    }
+  } else if (obj.toolPreset === 'marker') {
+    if (obj.blendMode === 'multiply' && !bgIsDark) {
+      ctx.globalCompositeOperation = 'multiply';
+    }
+  } else {
+    if (obj.blendMode === 'multiply' && !bgIsDark) {
+      ctx.globalCompositeOperation = 'multiply';
+    }
+    ctx.globalAlpha = Math.max(0.08, Math.min(1, ctx.globalAlpha * meanSampleOpacity));
   }
   ctx.fillStyle = obj.color;
   ctx.beginPath();
@@ -370,9 +385,18 @@ function drawShape2D(ctx: CanvasRenderingContext2D, obj: ShapeObject): void {
   ctx.restore();
 
   if (obj.label && obj.label.text.trim()) {
+    const labelWithContrast: ObjectLabel = obj.label.color
+      ? obj.label
+      : {
+          ...obj.label,
+          color:
+            isVisibleColor(obj.fill) && isDarkColor(obj.fill)
+              ? '#F8FAFC'
+              : '#1E293B',
+        };
     drawLabel2D(
       ctx,
-      obj.label,
+      labelWithContrast,
       { x: obj.x + obj.width / 2, y: obj.y + obj.height / 2 },
       Math.max(24, obj.width - 16),
     );
@@ -575,7 +599,7 @@ function drawDiagramNode2D(
         align: 'left',
       });
     }
-  } else {
+  } else if (geom.centerText) {
     const combined = [obj.title, obj.subtitle, obj.body]
       .filter(Boolean)
       .join('\n');
@@ -589,9 +613,53 @@ function drawDiagramNode2D(
       fontSize: 13,
       fontWeight: 600,
       color: textColor,
-      align: geom.centerText ? 'center' : 'left',
-      verticalAlign: geom.centerText ? 'middle' : 'top',
+      align: 'center',
+      verticalAlign: 'middle',
     });
+  } else {
+    const subtleTextColor = isDarkColor(obj.fill) ? '#94A3B8' : '#525866';
+    let cursorY = geom.textInset.y;
+    if (obj.title) {
+      drawWrappedText2D(ctx, {
+        text: obj.title,
+        x: geom.textInset.x,
+        y: cursorY,
+        maxWidth: geom.textInset.width,
+        fontFamily: 'Inter, sans-serif',
+        fontSize: 13,
+        fontWeight: 600,
+        color: textColor,
+        align: 'left',
+      });
+      cursorY += 20;
+    }
+    if (obj.subtitle) {
+      drawWrappedText2D(ctx, {
+        text: obj.subtitle,
+        x: geom.textInset.x,
+        y: cursorY,
+        maxWidth: geom.textInset.width,
+        fontFamily: 'Inter, sans-serif',
+        fontSize: 11,
+        fontWeight: 500,
+        color: subtleTextColor,
+        align: 'left',
+      });
+      cursorY += 16;
+    }
+    if (obj.body) {
+      drawWrappedText2D(ctx, {
+        text: obj.body,
+        x: geom.textInset.x,
+        y: cursorY,
+        maxWidth: geom.textInset.width,
+        fontFamily: 'Inter, sans-serif',
+        fontSize: 12,
+        fontWeight: 400,
+        color: subtleTextColor,
+        align: 'left',
+      });
+    }
   }
 
   ctx.restore();
@@ -716,7 +784,30 @@ function drawImage2D(
   }
 
   if (img) {
-    ctx.drawImage(img, obj.x, obj.y, obj.width, obj.height);
+    const crop = obj.crop;
+    if (crop && crop.width > 0 && crop.height > 0) {
+      const iw =
+        'naturalWidth' in img
+          ? (img.naturalWidth as number)
+          : (img as HTMLCanvasElement).width || obj.naturalWidth || 1;
+      const ih =
+        'naturalHeight' in img
+          ? (img.naturalHeight as number)
+          : (img as HTMLCanvasElement).height || obj.naturalHeight || 1;
+      ctx.drawImage(
+        img,
+        crop.x * iw,
+        crop.y * ih,
+        crop.width * iw,
+        crop.height * ih,
+        obj.x,
+        obj.y,
+        obj.width,
+        obj.height,
+      );
+    } else {
+      ctx.drawImage(img, obj.x, obj.y, obj.width, obj.height);
+    }
   } else {
     // Clean neutral placeholder frame when image bitmap is unavailable in preview
     ctx.fillStyle = '#F1F5F9';

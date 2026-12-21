@@ -96,11 +96,13 @@ function defaultPdfOptions(
 ): Omit<PdfExportOptions, 'scope' | 'selectedObjectIds' | 'customBounds'> {
   return {
     format: 'pdf',
-    layoutMode: 'fit-to-page',
+    layoutMode: 'whiteboard',
     paperSize: 'A4',
     orientation: 'auto',
     includeBackground: true,
-    marginMm: 10,
+    marginMm: 0,
+    showPageNumbers: false,
+    showCropMarks: false,
     ...partial,
   };
 }

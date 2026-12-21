@@ -3,7 +3,9 @@ import {
   DEFAULT_EMPTY_BOUNDS,
   computeExportBounds,
   computePdfPreviewInfo,
+  resolveEffectivePdfMarginMm,
   resolvePaperDimensionsMm,
+  resolveWhiteboardPageMetrics,
 } from '../../src/export';
 import type { PdfExportOptions, ShapeObject } from '../../src/types';
 import { createEmptyBoardDocument } from '../../src/utils/documentFactory';
@@ -223,5 +225,97 @@ describe('Export Bounds & PDF Pagination Math', () => {
     expect(withOverlap.pageRects[1].x).toBeLessThan(
       withOverlap.pageRects[0].x + withOverlap.pageRects[0].width,
     );
+  });
+
+  it('computes Microsoft Whiteboard-style single full-bleed page matching content aspect ratio with zero margins', () => {
+    const wideDoc = createEmptyBoardDocument({ title: 'Wide Whiteboard' });
+    const wideShape = makeShape('w1', -200, 50, 1600, 400);
+    wideDoc.objects[wideShape.id] = wideShape;
+    wideDoc.objectOrder.push(wideShape.id);
+
+    const wideInfo = computePdfPreviewInfo(wideDoc, {
+      format: 'pdf',
+      scope: 'entire-board',
+      layoutMode: 'whiteboard',
+      paperSize: 'A4',
+      orientation: 'auto',
+      includeBackground: true,
+      marginMm: 0,
+    });
+
+    expect(wideInfo.pageCount).toBe(1);
+    expect(wideInfo.columns).toBe(1);
+    expect(wideInfo.rows).toBe(1);
+    expect(wideInfo.resolvedOrientation).toBe('landscape');
+    expect(wideInfo.pageRects).toHaveLength(1);
+    expect(wideInfo.pageRects[0]).toEqual(wideInfo.contentBounds);
+    expect(wideInfo.pageWidthMm / wideInfo.pageHeightMm).toBeCloseTo(
+      wideInfo.contentBounds.width / wideInfo.contentBounds.height,
+      4,
+    );
+
+    // Tall board resolves to portrait aspect ratio with exact 1:1 ratio
+    const tallDoc = createEmptyBoardDocument({ title: 'Tall Whiteboard' });
+    const tallShape = makeShape('t1', 0, 0, 300, 1200);
+    tallDoc.objects[tallShape.id] = tallShape;
+    tallDoc.objectOrder.push(tallShape.id);
+
+    const tallInfo = computePdfPreviewInfo(tallDoc, {
+      format: 'pdf',
+      scope: 'entire-board',
+      layoutMode: 'whiteboard',
+      paperSize: 'A4',
+      orientation: 'auto',
+      includeBackground: true,
+      marginMm: Number.NaN, // Defaults to 0
+    });
+    expect(tallInfo.resolvedOrientation).toBe('portrait');
+    expect(tallInfo.pageWidthMm / tallInfo.pageHeightMm).toBeCloseTo(
+      tallInfo.contentBounds.width / tallInfo.contentBounds.height,
+      4,
+    );
+
+    // Extreme huge board stays safely under PDF 14,400 pt (5080 mm) limit while preserving aspect
+    const hugeDoc = createEmptyBoardDocument({ title: 'Huge Whiteboard' });
+    const hugeShape = makeShape('h1', 0, 0, 40000, 20000);
+    hugeDoc.objects[hugeShape.id] = hugeShape;
+    hugeDoc.objectOrder.push(hugeShape.id);
+
+    const hugeInfo = computePdfPreviewInfo(hugeDoc, {
+      format: 'pdf',
+      scope: 'entire-board',
+      layoutMode: 'whiteboard',
+      paperSize: 'A4',
+      orientation: 'auto',
+      includeBackground: true,
+      marginMm: 0,
+    });
+    expect(hugeInfo.pageWidthMm).toBeLessThanOrEqual(5000.1);
+    expect(hugeInfo.pageWidthMm / hugeInfo.pageHeightMm).toBeCloseTo(
+      hugeInfo.contentBounds.width / hugeInfo.contentBounds.height,
+      3,
+    );
+
+    // Tiny board (20x20 mm) with large requested marginMm (15 mm) clamps identically across pagination & PDF exporter
+    const tinyDoc = createEmptyBoardDocument({ title: 'Tiny Dot Board' });
+    const tinyShape = makeShape('tiny', 0, 0, 10, 10);
+    tinyDoc.objects[tinyShape.id] = tinyShape;
+    tinyDoc.objectOrder.push(tinyShape.id);
+
+    const tinyOpts: PdfExportOptions = {
+      format: 'pdf',
+      scope: 'entire-board',
+      layoutMode: 'whiteboard',
+      paperSize: 'A4',
+      orientation: 'auto',
+      includeBackground: true,
+      marginMm: 15,
+    };
+    const tinyInfo = computePdfPreviewInfo(tinyDoc, tinyOpts);
+    const metrics = resolveWhiteboardPageMetrics(tinyInfo.contentBounds, tinyOpts.marginMm);
+    const effectiveMargin = resolveEffectivePdfMarginMm(tinyOpts, tinyInfo);
+    expect(effectiveMargin).toBeCloseTo(metrics.marginMm, 6);
+    expect(tinyInfo.pageWidthMm - effectiveMargin * 2).toBeCloseTo(metrics.contentWidthMm, 6);
+    expect(tinyInfo.pageHeightMm - effectiveMargin * 2).toBeCloseTo(metrics.contentHeightMm, 6);
   });
 });
