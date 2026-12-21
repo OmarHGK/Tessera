@@ -7,16 +7,31 @@ import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import {
   BUILT_IN_BACKGROUND_PRESETS,
+  PAPER_MARGIN_PRESETS,
   type BackgroundPreset,
   type BackgroundTexture,
   type BackgroundType,
   type BoardBackground,
+  type CanvasLayoutMode,
+  type PaperLayoutConfig,
+  type PaperMarginPreset,
+  type PaperOrientation,
+  type PaperSizePreset,
 } from '../../types/document';
 import {
   areBoardBackgroundsEqual,
   describeBoardBackground,
   resolveNotebookDefaultBackground,
 } from '../../utils/documentFactory';
+import {
+  MAX_PAPER_PAGES,
+  MIN_PAPER_PAGES,
+  clampMarginsForPage,
+  createPaperLayout,
+  detectPaperMarginPreset,
+  getEffectivePaperLayout,
+  resolvePaperSizeDimensions,
+} from '../../utils/paperLayout';
 import { NotebookIconGlyph } from '../common/NotebookIconGlyph';
 import {
   ColorSwatchPicker,
@@ -67,6 +82,7 @@ export function PresetThumbnail({
   bg: BoardBackground;
   className?: string;
 }) {
+  const isPaper = bg.layoutMode === 'paper';
   return (
     <svg
       viewBox="0 0 64 36"
@@ -74,7 +90,16 @@ export function PresetThumbnail({
       className={`${className} rounded-[4px] border border-black/15 dark:border-white/15`}
       aria-hidden="true"
     >
-      <rect width="64" height="36" fill={bg.backgroundColor} />
+      {isPaper && <rect width="64" height="36" fill="#D5D9E0" />}
+      <rect
+        x={isPaper ? 19 : 0}
+        y={isPaper ? 2 : 0}
+        width={isPaper ? 26 : 64}
+        height={isPaper ? 32 : 36}
+        fill={bg.backgroundColor}
+        stroke={isPaper ? 'rgba(15,23,42,0.22)' : undefined}
+        strokeWidth={isPaper ? 0.6 : undefined}
+      />
       {bg.gridVisible && bg.type === 'ruled' && (
         <g stroke={bg.gridColor} strokeOpacity={Math.max(0.35, bg.gridOpacity)} strokeWidth="0.75">
           <line x1="0" y1="9" x2="64" y2="9" />
@@ -200,6 +225,7 @@ export function SurfaceInspector() {
   }
 
   const bg = activeDocument.background;
+  const activePaper = getEffectivePaperLayout(bg);
   const notebookDefaultBg = resolveNotebookDefaultBackground(
     parentNotebook,
     appDefaultBackground,
@@ -260,14 +286,74 @@ export function SurfaceInspector() {
   const applyPreset = (preset: BackgroundPreset) => {
     const controller = getCanvasController();
     // Applying a preset updates ONLY board.background — NEVER alters canvas objects!
+    // Preserve fixed paper mode & margins when switching ruling/surface on a Paper document.
+    const nextBg: BoardBackground = activePaper
+      ? {
+          ...preset.background,
+          presetId: preset.id,
+          layoutMode: 'paper',
+          paper: { ...activePaper, margins: { ...activePaper.margins } },
+          marginGuides: true,
+        }
+      : { ...preset.background, presetId: preset.id };
     if (controller) {
-      controller.updateBackground(
-        { ...preset.background, presetId: preset.id },
-        { label: `Apply ${preset.name}`, replace: true },
+      controller.updateBackground(nextBg, {
+        label: `Apply ${preset.name}`,
+        replace: true,
+      });
+    } else {
+      setActiveBoardBackground(nextBg);
+    }
+  };
+
+  const handleLayoutModeChange = (nextMode: CanvasLayoutMode) => {
+    if (nextMode === 'paper') {
+      const paper = activePaper ?? createPaperLayout();
+      commitBackgroundPatch(
+        { layoutMode: 'paper', paper, marginGuides: true },
+        'Switch to Fixed Paper',
       );
     } else {
-      setActiveBoardBackground({ ...preset.background, presetId: preset.id });
+      commitBackgroundPatch(
+        { layoutMode: 'infinite', paper: undefined },
+        'Switch to Infinite Board',
+      );
     }
+  };
+
+  const updatePaper = (patch: Partial<PaperLayoutConfig>, label = 'Update Paper Layout') => {
+    if (!activePaper) return;
+    const nextSize: PaperSizePreset = patch.size ?? activePaper.size;
+    const nextOrientation: PaperOrientation = patch.orientation ?? activePaper.orientation;
+    const dims =
+      patch.size !== undefined || patch.orientation !== undefined
+        ? resolvePaperSizeDimensions(nextSize, nextOrientation)
+        : { width: patch.width ?? activePaper.width, height: patch.height ?? activePaper.height };
+    const nextMargins = clampMarginsForPage(
+      patch.margins ?? activePaper.margins,
+      dims.width,
+      dims.height,
+    );
+    const nextPages = Math.max(
+      MIN_PAPER_PAGES,
+      Math.min(MAX_PAPER_PAGES, patch.pageCount ?? activePaper.pageCount),
+    );
+    commitBackgroundPatch(
+      {
+        layoutMode: 'paper',
+        paper: {
+          ...activePaper,
+          ...patch,
+          size: nextSize,
+          orientation: nextOrientation,
+          width: dims.width,
+          height: dims.height,
+          margins: nextMargins,
+          pageCount: nextPages,
+        },
+      },
+      label,
+    );
   };
 
   const handleSaveCustomPreset = async () => {
@@ -397,6 +483,169 @@ export function SurfaceInspector() {
           )}
         </div>
       )}
+
+      {/* Canvas Format & Fixed Paper Margins */}
+      <div className="space-y-2.5 border-b border-[var(--border-subtle)] pb-3">
+        <SectionHeader title="Canvas Format" />
+        <SegmentedControl
+          size="xs"
+          value={activePaper ? 'paper' : 'infinite'}
+          options={[
+            { value: 'infinite', label: 'Infinite Board' },
+            { value: 'paper', label: 'Fixed Paper' },
+          ]}
+          onChange={(mode) => handleLayoutModeChange(mode)}
+        />
+
+        {activePaper && (
+          <div className="space-y-2.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5">
+            <div>
+              <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+                Paper Size
+              </span>
+              <div className="grid grid-cols-4 gap-1">
+                {(['a4', 'letter', 'b5', 'a5'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => updatePaper({ size: sz }, 'Change Paper Size')}
+                    className={`rounded-[4px] border py-1 text-[10.5px] font-medium uppercase transition-colors ${
+                      activePaper.size === sz
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                        : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <SegmentedControl
+              size="xs"
+              value={activePaper.orientation}
+              options={[
+                { value: 'portrait', label: 'Portrait' },
+                { value: 'landscape', label: 'Landscape' },
+              ]}
+              onChange={(orientation) =>
+                updatePaper({ orientation }, 'Change Paper Orientation')
+              }
+            />
+
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[10.5px] font-medium text-[var(--text-secondary)]">
+                  Margins
+                </span>
+                <span className="text-[10px] capitalize text-[var(--text-tertiary)]">
+                  {detectPaperMarginPreset(activePaper.margins)}
+                </span>
+              </div>
+              <div className="mb-2 grid grid-cols-3 gap-1">
+                {(['narrow', 'standard', 'wide'] as PaperMarginPreset[]).map((mp) => {
+                  const active = detectPaperMarginPreset(activePaper.margins) === mp;
+                  return (
+                    <button
+                      key={mp}
+                      type="button"
+                      onClick={() =>
+                        updatePaper(
+                          { margins: { ...PAPER_MARGIN_PRESETS[mp] } },
+                          'Apply Margin Preset',
+                        )
+                      }
+                      className={`rounded-[4px] border py-1 text-[10.5px] font-medium capitalize transition-colors ${
+                        active
+                          ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                          : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      {mp}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="space-y-2">
+                <SliderField
+                  label="Left Margin"
+                  value={activePaper.margins.left}
+                  min={0}
+                  max={Math.floor(activePaper.width * 0.35)}
+                  step={4}
+                  unit="px"
+                  onChange={(left) =>
+                    updatePaper({ margins: { ...activePaper.margins, left } })
+                  }
+                />
+                <SliderField
+                  label="Right Margin"
+                  value={activePaper.margins.right}
+                  min={0}
+                  max={Math.floor(activePaper.width * 0.35)}
+                  step={4}
+                  unit="px"
+                  onChange={(right) =>
+                    updatePaper({ margins: { ...activePaper.margins, right } })
+                  }
+                />
+                <SliderField
+                  label="Top Margin"
+                  value={activePaper.margins.top}
+                  min={0}
+                  max={Math.floor(activePaper.height * 0.35)}
+                  step={4}
+                  unit="px"
+                  onChange={(top) =>
+                    updatePaper({ margins: { ...activePaper.margins, top } })
+                  }
+                />
+                <SliderField
+                  label="Bottom Margin"
+                  value={activePaper.margins.bottom}
+                  min={0}
+                  max={Math.floor(activePaper.height * 0.35)}
+                  step={4}
+                  unit="px"
+                  onChange={(bottom) =>
+                    updatePaper({ margins: { ...activePaper.margins, bottom } })
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                Pages ({activePaper.pageCount})
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={activePaper.pageCount <= MIN_PAPER_PAGES}
+                  onClick={() =>
+                    updatePaper({ pageCount: activePaper.pageCount - 1 }, 'Remove Paper Page')
+                  }
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-panel)] text-[12px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                  aria-label="Remove page"
+                >
+                  -
+                </button>
+                <button
+                  type="button"
+                  disabled={activePaper.pageCount >= MAX_PAPER_PAGES}
+                  onClick={() =>
+                    updatePaper({ pageCount: activePaper.pageCount + 1 }, 'Add Paper Page')
+                  }
+                  className="inline-flex h-6 items-center gap-1 rounded-[4px] bg-[var(--accent-primary)] px-2 text-[11px] font-medium text-white hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+                >
+                  <Plus size={11} />
+                  <span>Add Page</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Independent Surface Note + Presets */}
       <div>
@@ -669,7 +918,7 @@ export function SurfaceInspector() {
           onChange={(marginGuides) => commitBackgroundPatch({ marginGuides })}
         />
 
-        {bg.marginGuides && (
+        {bg.marginGuides && !activePaper && (
           <div className="space-y-2.5">
             <ColorSwatchPicker
               label="Margin Color"
@@ -688,6 +937,13 @@ export function SurfaceInspector() {
               }
             />
           </div>
+        )}
+        {bg.marginGuides && activePaper && (
+          <ColorSwatchPicker
+            label="Margin Color"
+            value={bg.marginColor}
+            onChange={(marginColor) => commitBackgroundPatch({ marginColor })}
+          />
         )}
 
         <label className="block space-y-1">

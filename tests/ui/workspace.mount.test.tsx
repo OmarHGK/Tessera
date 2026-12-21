@@ -190,13 +190,20 @@ describe('Tessera Workspace UI Mount & Interactions', () => {
         ?.getAttribute('aria-label'),
     ).toBe('Add to favorites');
 
-    // 3. Creating a new board in Sidebar mounts exactly ONE inline rename input (never duplicated in Recent/Favorites)
-    const newBoardBtn = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('aside button'),
-    ).find((b) => b.textContent?.trim() === 'New Board');
-    expect(newBoardBtn).toBeTruthy();
+    // 3. Creating a new board via the New dropdown mounts exactly ONE inline rename input (never duplicated in Recent/Favorites)
+    const newMenuBtn = container.querySelector<HTMLButtonElement>(
+      'aside button[aria-label="New board or paper"]',
+    );
+    expect(newMenuBtn).toBeTruthy();
     await act(async () => {
-      newBoardBtn!.click();
+      newMenuBtn!.click();
+    });
+    const newBoardItem = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('aside [role="menuitem"]'),
+    ).find((b) => b.textContent?.includes('New Board'));
+    expect(newBoardItem).toBeTruthy();
+    await act(async () => {
+      newBoardItem!.click();
       await new Promise((r) => setTimeout(r, 40));
     });
     const sidebarRenameInputs = container.querySelectorAll(

@@ -29,6 +29,7 @@ import { getCanvasController } from '../../store/canvasBridge';
 import { useLibraryStore } from '../../store/libraryStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { getEffectivePaperLayout } from '../../utils/paperLayout';
 import { IconButton } from '../common/UiPrimitives';
 
 interface TopBarProps {
@@ -228,6 +229,19 @@ export function TopBar({
                 {activeDocument.title}
               </button>
             )}
+
+            {(() => {
+              const paper = getEffectivePaperLayout(activeDocument.background);
+              if (!paper) return null;
+              return (
+                <span
+                  aria-label="Paper format badge"
+                  className="ml-0.5 hidden shrink-0 items-center rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-1.5 py-[1px] font-mono-tech text-[10px] font-medium uppercase text-[var(--text-secondary)] sm:inline-flex"
+                >
+                  Paper · {paper.size}
+                </span>
+              );
+            })()}
 
             <button
               type="button"

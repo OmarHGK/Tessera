@@ -77,6 +77,13 @@ export function validateBoardDocument(value: unknown): DocumentValidationResult 
   ) {
     return { valid: false, error: 'Document "background" missing type or backgroundColor' };
   }
+  if (
+    value.background.layoutMode !== undefined &&
+    value.background.layoutMode !== 'infinite' &&
+    value.background.layoutMode !== 'paper'
+  ) {
+    return { valid: false, error: 'Document "background.layoutMode" must be "infinite" or "paper"' };
+  }
 
   if (!isPlainObject(value.objects)) {
     return { valid: false, error: 'Document missing "objects" record' };

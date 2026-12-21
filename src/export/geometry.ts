@@ -8,6 +8,7 @@
 
 import { buildStrokeOutlineDetailed } from '../engine/strokes/outlineBuilder';
 import { evaluatePressureCurve as evaluateEnginePressureCurve } from '../engine/strokes/pressure';
+import { getEffectivePaperLayout, getPaperPageRects } from '../utils/paperLayout';
 import type {
   ArrowheadStyle,
   ArrowObject,
@@ -1011,17 +1012,49 @@ export function computeBackgroundPrimitives(
     switch (bg.type) {
       case 'ruled':
       case 'narrow-ruled': {
-        const startY = Math.ceil(minY / spacing) * spacing;
-        for (let y = startY; y <= maxY + 0.01; y += spacing) {
-          lines.push({
-            x1: minX,
-            y1: y,
-            x2: maxX,
-            y2: y,
-            color: bg.gridColor,
-            opacity: bg.gridOpacity,
-            width: thickness,
-          });
+        const ruledPaper = getEffectivePaperLayout(bg);
+        if (ruledPaper) {
+          for (const page of getPaperPageRects(ruledPaper)) {
+            const { sheet, content } = page;
+            if (
+              sheet.x + sheet.width < minX ||
+              sheet.x > maxX ||
+              sheet.y + sheet.height < minY ||
+              sheet.y > maxY
+            ) {
+              continue;
+            }
+            const x1 = Math.max(minX, sheet.x);
+            const x2 = Math.min(maxX, sheet.x + sheet.width);
+            const startY = content.y + spacing;
+            const endY = content.y + content.height + 0.01;
+            for (let y = startY; y <= endY; y += spacing) {
+              if (y >= minY && y <= maxY) {
+                lines.push({
+                  x1,
+                  y1: y,
+                  x2,
+                  y2: y,
+                  color: bg.gridColor,
+                  opacity: bg.gridOpacity,
+                  width: thickness,
+                });
+              }
+            }
+          }
+        } else {
+          const startY = Math.ceil(minY / spacing) * spacing;
+          for (let y = startY; y <= maxY + 0.01; y += spacing) {
+            lines.push({
+              x1: minX,
+              y1: y,
+              x2: maxX,
+              y2: y,
+              color: bg.gridColor,
+              opacity: bg.gridOpacity,
+              width: thickness,
+            });
+          }
         }
         break;
       }
@@ -1185,7 +1218,74 @@ export function computeBackgroundPrimitives(
   }
 
   // Margin guide
-  if (bg.marginGuides) {
+  const paper = getEffectivePaperLayout(bg);
+  if (paper && bg.marginGuides) {
+    const pages = getPaperPageRects(paper);
+    const marginColor = bg.marginColor || '#D47B7B';
+    const isRuled = bg.type === 'ruled' || bg.type === 'narrow-ruled';
+    for (const page of pages) {
+      const { sheet, content } = page;
+      if (
+        sheet.x + sheet.width < minX ||
+        sheet.x > maxX ||
+        sheet.y + sheet.height < minY ||
+        sheet.y > maxY
+      ) {
+        continue;
+      }
+      if (isRuled) {
+        lines.push({
+          x1: content.x,
+          y1: sheet.y,
+          x2: content.x,
+          y2: sheet.y + sheet.height,
+          color: marginColor,
+          opacity: 0.58,
+          width: Math.max(1.2, thickness * 1.25),
+        });
+        lines.push({
+          x1: sheet.x,
+          y1: content.y,
+          x2: sheet.x + sheet.width,
+          y2: content.y,
+          color: marginColor,
+          opacity: 0.45,
+          width: Math.max(1, thickness),
+        });
+        lines.push({
+          x1: content.x + content.width,
+          y1: sheet.y,
+          x2: content.x + content.width,
+          y2: sheet.y + sheet.height,
+          color: marginColor,
+          opacity: 0.24,
+          width: 0.9,
+        });
+        lines.push({
+          x1: sheet.x,
+          y1: content.y + content.height,
+          x2: sheet.x + sheet.width,
+          y2: content.y + content.height,
+          color: marginColor,
+          opacity: 0.24,
+          width: 0.9,
+        });
+      } else {
+        paths.push({
+          commands: [
+            { type: 'M', x: content.x, y: content.y },
+            { type: 'L', x: content.x + content.width, y: content.y },
+            { type: 'L', x: content.x + content.width, y: content.y + content.height },
+            { type: 'L', x: content.x, y: content.y + content.height },
+            { type: 'Z' },
+          ],
+          color: marginColor,
+          opacity: bg.type === 'engineering' || bg.type === 'blueprint' ? 0.52 : 0.34,
+          width: bg.type === 'engineering' || bg.type === 'blueprint' ? 1.15 : 1,
+        });
+      }
+    }
+  } else if (bg.marginGuides) {
     const marginX = bg.marginOffset ?? -380;
     if (marginX >= minX && marginX <= maxX) {
       lines.push({

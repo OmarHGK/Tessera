@@ -21,6 +21,11 @@ import {
   type PdfPreviewInfo,
 } from '../types/export';
 import {
+  getEffectivePaperLayout,
+  getPaperPageRects,
+  getPaperTotalBounds,
+} from '../utils/paperLayout';
+import {
   computeConnectorRoute,
   expandSelectedObjectIds,
   getRenderableObjects,
@@ -273,6 +278,13 @@ export function computeExportBounds(
     };
   }
 
+  if (scope === 'entire-board') {
+    const paper = getEffectivePaperLayout(doc.background);
+    if (paper) {
+      return getPaperTotalBounds(paper);
+    }
+  }
+
   let entries = getRenderableObjects(
     doc,
     scope === 'selected-region' && selectedIds && selectedIds.length > 0
@@ -478,6 +490,25 @@ export function computePdfPreviewInfo(
   );
 
   const isWhiteboardMode = options.layoutMode === 'whiteboard';
+  const paper = options.scope === 'entire-board' ? getEffectivePaperLayout(doc.background) : null;
+
+  if (isWhiteboardMode && paper) {
+    const pageRects = getPaperPageRects(paper).map((p) => ({ ...p.sheet }));
+    const contentBounds = getPaperTotalBounds(paper);
+    const pageWidthMm = paper.width / PX_PER_MM;
+    const pageHeightMm = paper.height / PX_PER_MM;
+    return {
+      pageCount: pageRects.length,
+      pageWidthMm,
+      pageHeightMm,
+      resolvedOrientation: paper.orientation,
+      columns: 1,
+      rows: pageRects.length,
+      contentBounds,
+      pageRects,
+    };
+  }
+
   const contentBounds = computeExportBounds(
     doc,
     options.scope,

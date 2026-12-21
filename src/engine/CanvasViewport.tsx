@@ -26,6 +26,14 @@ import {
 import { DEFAULT_APP_SETTINGS } from '../types/settings';
 import { isInkTool, type ToolId, type ToolState } from '../types/tools';
 import { createId } from '../utils/documentFactory';
+import {
+  clampCameraToPaper,
+  clampPointToBounds,
+  findPaperPageAtPoint,
+  getEffectivePaperLayout,
+  getInitialPaperCamera,
+  getPaperTotalBounds,
+} from '../utils/paperLayout';
 import { renderBackgroundToCanvas } from './backgroundRenderer';
 import {
   clampZoom,
@@ -103,9 +111,11 @@ import type {
 // Internal Transient Interaction State Machine
 // ---------------------------------------------------------------------------
 
+const PALM_REJECTION_WINDOW_MS = 850;
+
 type InteractionMode =
   | { kind: 'idle' }
-  | { kind: 'pan'; pointerId: number; lastScreen: Point }
+  | { kind: 'pan'; pointerId: number; lastScreen: Point; showGrabbingCursor: boolean }
   | {
       kind: 'pinch';
       lastCenter: Point;
@@ -115,6 +125,7 @@ type InteractionMode =
       kind: 'draw';
       pointerId: number;
       isPen: boolean;
+      clampBounds?: Bounds;
     }
   | {
       kind: 'erase';
@@ -167,6 +178,7 @@ type InteractionMode =
       draftId: string;
       startWorld: Point;
       snappedStartPort: { objectId: string; port: AnchorPortPosition } | null;
+      clampBounds?: Bounds;
     }
   | {
       kind: 'connector-handle';
@@ -432,7 +444,7 @@ export const CanvasViewport = React.forwardRef<
         getCursorForTool(
           ts.activeTool,
           rt.spacePressed,
-          rt.interaction.kind === 'pan',
+          rt.interaction.kind === 'pan' && rt.interaction.showGrabbingCursor,
           getToolCursorOptions(ts, rt.doc.background.backgroundColor),
         ),
       );
@@ -677,15 +689,19 @@ export const CanvasViewport = React.forwardRef<
     (nextCamera: Camera, forceEmit = false) => {
       const rt = runtimeRef.current;
       if (!rt) return;
-      if (isCameraEqual(rt.camera, nextCamera) && !forceEmit) return;
-      rt.camera = { ...nextCamera };
-      rt.doc = { ...rt.doc, camera: { ...nextCamera } };
+      const paper = getEffectivePaperLayout(rt.doc.background);
+      const effectiveCamera = paper
+        ? clampCameraToPaper(nextCamera, paper, rt.viewport)
+        : nextCamera;
+      if (isCameraEqual(rt.camera, effectiveCamera) && !forceEmit) return;
+      rt.camera = { ...effectiveCamera };
+      rt.doc = { ...rt.doc, camera: { ...effectiveCamera } };
       scheduleRender({ bg: true, scene: true, overlay: true });
 
       const now = performance.now();
       if (forceEmit || now - rt.lastCameraEmitTs >= 32) {
         rt.lastCameraEmitTs = now;
-        callbacksRef.current.onCameraChange?.({ ...nextCamera });
+        callbacksRef.current.onCameraChange?.({ ...effectiveCamera });
       }
     },
     [scheduleRender],
@@ -928,15 +944,23 @@ export const CanvasViewport = React.forwardRef<
         syncCursor(rt);
       }
     };
+    const onWindowBlur = (): void => {
+      if (rt.spacePressed) {
+        rt.spacePressed = false;
+        syncCursor(rt);
+      }
+    };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     return () => {
       ro?.disconnect();
       window.removeEventListener('resize', updateSize);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       if (rt.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(rt.rafId);
         rt.rafId = null;
@@ -1001,7 +1025,19 @@ export const CanvasViewport = React.forwardRef<
       fitToContent(paddingPx = 64) {
         const rt = runtimeRef.current;
         if (!rt) return;
-        const bounds = computeDocumentBounds(rt.doc, 0);
+        const paper = getEffectivePaperLayout(rt.doc.background);
+        const contentBounds = computeDocumentBounds(rt.doc, 0);
+        const paperBounds = paper ? getPaperTotalBounds(paper) : null;
+        let bounds = contentBounds;
+        if (paperBounds && contentBounds) {
+          const minX = Math.min(paperBounds.x, contentBounds.x);
+          const minY = Math.min(paperBounds.y, contentBounds.y);
+          const maxX = Math.max(paperBounds.x + paperBounds.width, contentBounds.x + contentBounds.width);
+          const maxY = Math.max(paperBounds.y + paperBounds.height, contentBounds.y + contentBounds.height);
+          bounds = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+        } else if (paperBounds) {
+          bounds = paperBounds;
+        }
         if (!bounds) {
           setCameraInternal(resetCamera(), true);
           return;
@@ -1024,7 +1060,9 @@ export const CanvasViewport = React.forwardRef<
       },
 
       resetView() {
-        setCameraInternal(resetCamera(), true);
+        const rt = runtimeRef.current;
+        const paper = rt ? getEffectivePaperLayout(rt.doc.background) : null;
+        setCameraInternal(paper ? getInitialPaperCamera(paper) : resetCamera(), true);
       },
 
       panToWorld(point: Point) {
@@ -1421,6 +1459,9 @@ export const CanvasViewport = React.forwardRef<
         const after: BoardBackground = options?.replace
           ? { ...DEFAULT_BOARD_BACKGROUND, ...patch }
           : { ...before, ...patch };
+        if (after.layoutMode === 'infinite') {
+          delete after.paper;
+        }
         const cmd = new UpdateBackgroundCommand(
           before,
           after,
@@ -1429,6 +1470,20 @@ export const CanvasViewport = React.forwardRef<
           !options?.replace && before.type === after.type,
         );
         commitCommand(cmd, { refreshBg: true });
+        if (before.layoutMode !== 'paper' && after.layoutMode === 'paper') {
+          const nextPaper = getEffectivePaperLayout(after);
+          if (nextPaper) {
+            const total = getPaperTotalBounds(nextPaper);
+            const outside =
+              rt.camera.x < total.x - 120 ||
+              rt.camera.x > total.x + total.width + 120 ||
+              rt.camera.y < total.y - 120 ||
+              rt.camera.y > total.y + total.height + 120;
+            if (outside) {
+              setCameraInternal(getInitialPaperCamera(nextPaper), true);
+            }
+          }
+        }
       },
 
       beginEditingObject(id: string) {
@@ -1561,17 +1616,23 @@ export const CanvasViewport = React.forwardRef<
 
     emitPenDiagnostic(e, 1);
 
-    // Track pen timestamps for palm rejection
+    // Track pen timestamps for palm rejection & cancel any active touch pan/pinch cleanly
     if (e.pointerType === 'pen') {
       rt.lastPenTimestamp = performance.now();
       rt.activePenPointerId = e.pointerId;
+      if (rt.interaction.kind === 'pan' || rt.interaction.kind === 'pinch') {
+        rt.activeTouches.clear();
+        rt.interaction = { kind: 'idle' };
+        syncCursor(rt, ts);
+      }
     }
 
     // Palm rejection & two-finger touch handling
     if (e.pointerType === 'touch') {
       if (
         settings.canvasDefaults.palmRejection &&
-        (rt.activePenPointerId !== null || performance.now() - rt.lastPenTimestamp < 600)
+        (rt.activePenPointerId !== null ||
+          performance.now() - rt.lastPenTimestamp < PALM_REJECTION_WINDOW_MS)
       ) {
         return;
       }
@@ -1609,20 +1670,38 @@ export const CanvasViewport = React.forwardRef<
       (isInkTool(ts.activeTool) || ts.activeTool === 'eraser');
 
     if (e.button === 1 || rt.spacePressed || ts.activeTool === 'hand' || touchForcedPan) {
-      rt.interaction = { kind: 'pan', pointerId: e.pointerId, lastScreen: screenPt };
-      setCursorStyle('grabbing');
+      const showGrabbingCursor =
+        e.pointerType !== 'touch' || ts.activeTool === 'hand' || rt.spacePressed;
+      rt.interaction = {
+        kind: 'pan',
+        pointerId: e.pointerId,
+        lastScreen: screenPt,
+        showGrabbingCursor,
+      };
+      if (showGrabbingCursor) {
+        setCursorStyle('grabbing');
+      }
       return;
     }
 
     const activeTool = ts.activeTool;
+    const paper = getEffectivePaperLayout(rt.doc.background);
 
     // 1. 7 Pen Tools (Windows Ink)
     if (isInkTool(activeTool)) {
+      let drawPt = worldPt;
+      let clampBounds: Bounds | undefined;
+      if (paper) {
+        const page = findPaperPageAtPoint(paper, worldPt, 4);
+        if (!page) return;
+        clampBounds = page.sheet;
+        drawPt = clampPointToBounds(worldPt, page.sheet);
+      }
       const pressure = e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.1) : 0.5;
       rt.liveStrokePoints = [
         {
-          x: worldPt.x,
-          y: worldPt.y,
+          x: drawPt.x,
+          y: drawPt.y,
           pressure,
           tiltX: e.tiltX ?? 0,
           tiltY: e.tiltY ?? 0,
@@ -1633,6 +1712,7 @@ export const CanvasViewport = React.forwardRef<
         kind: 'draw',
         pointerId: e.pointerId,
         isPen: e.pointerType === 'pen',
+        clampBounds,
       };
       scheduleRender({ overlay: true });
       return;
@@ -1809,10 +1889,19 @@ export const CanvasViewport = React.forwardRef<
     }
 
     // 6. Creation Tools (text, shape, line, arrow, connector, node, container)
+    let createStartPt = worldPt;
+    let createClampBounds: Bounds | undefined;
+    if (paper) {
+      const page = findPaperPageAtPoint(paper, worldPt, 4);
+      if (!page) return;
+      createClampBounds = page.sheet;
+      createStartPt = clampPointToBounds(worldPt, page.sheet);
+    }
+
     let snappedStartPort: { objectId: string; port: AnchorPortPosition } | null = null;
     if (activeTool === 'connector') {
       const found = findNearestAnchorPort(
-        worldPt,
+        createStartPt,
         rt.doc.objects,
         rt.doc.objectOrder,
         undefined,
@@ -1826,8 +1915,8 @@ export const CanvasViewport = React.forwardRef<
     const draftId = createId();
     rt.draftObject = createDraftObjectForTool(
       activeTool,
-      worldPt,
-      worldPt,
+      createStartPt,
+      createStartPt,
       e.shiftKey,
       ts,
       rt.doc,
@@ -1839,8 +1928,9 @@ export const CanvasViewport = React.forwardRef<
       kind: 'create',
       pointerId: e.pointerId,
       draftId,
-      startWorld: worldPt,
+      startWorld: createStartPt,
       snappedStartPort,
+      clampBounds: createClampBounds,
     };
     scheduleRender({ overlay: true });
   };
@@ -1897,6 +1987,10 @@ export const CanvasViewport = React.forwardRef<
     const worldPt = screenToWorld(screenPt, rt.camera, rt.viewport);
     const settings = settingsRef.current;
     const ts = toolStateRef.current;
+
+    if (e.pointerType === 'pen') {
+      rt.lastPenTimestamp = performance.now();
+    }
 
     // Emit throttled cursor world coordinates
     const now = performance.now();
@@ -2000,7 +2094,8 @@ export const CanvasViewport = React.forwardRef<
 
       for (const ev of events) {
         const sp = getLocalScreenPoint(ev);
-        const wp = screenToWorld(sp, rt.camera, rt.viewport);
+        const rawWp = screenToWorld(sp, rt.camera, rt.viewport);
+        const wp = mode.clampBounds ? clampPointToBounds(rawWp, mode.clampBounds) : rawWp;
         const last = rt.liveStrokePoints[rt.liveStrokePoints.length - 1];
         if (last && Math.hypot(wp.x - last.x, wp.y - last.y) < 0.35 / Math.max(0.5, rt.camera.zoom)) {
           continue;
@@ -2122,6 +2217,18 @@ export const CanvasViewport = React.forwardRef<
         if (settings.canvasDefaults.showSmartGuides) {
           rt.snapGuides = snapRes.guides;
         }
+      }
+
+      // Keep moved objects inside paper stack bounds when in paper mode
+      const movePaper = getEffectivePaperLayout(rt.doc.background);
+      if (movePaper) {
+        const totalBounds = getPaperTotalBounds(movePaper);
+        const minDx = totalBounds.x - mode.beforeBounds.x;
+        const maxDx = totalBounds.x + totalBounds.width - (mode.beforeBounds.x + mode.beforeBounds.width);
+        const minDy = totalBounds.y - mode.beforeBounds.y;
+        const maxDy = totalBounds.y + totalBounds.height - (mode.beforeBounds.y + mode.beforeBounds.height);
+        if (maxDx >= minDx) dx = Math.max(minDx, Math.min(maxDx, dx));
+        if (maxDy >= minDy) dy = Math.max(minDy, Math.min(maxDy, dy));
       }
 
       // Apply live preview to runtime document & re-route bound connectors live!
@@ -2345,13 +2452,16 @@ export const CanvasViewport = React.forwardRef<
 
     if (mode.kind === 'create') {
       if (mode.pointerId !== e.pointerId) return;
+      const createPt = mode.clampBounds
+        ? clampPointToBounds(worldPt, mode.clampBounds)
+        : worldPt;
       let snappedEndPort: { objectId: string; port: AnchorPortPosition } | null = null;
       if (ts.activeTool === 'connector') {
         const exclude = mode.snappedStartPort
           ? new Set([mode.snappedStartPort.objectId])
           : undefined;
         const found = findNearestAnchorPort(
-          worldPt,
+          createPt,
           rt.doc.objects,
           rt.doc.objectOrder,
           exclude,
@@ -2367,7 +2477,7 @@ export const CanvasViewport = React.forwardRef<
       rt.draftObject = createDraftObjectForTool(
         ts.activeTool,
         mode.startWorld,
-        worldPt,
+        createPt,
         e.shiftKey,
         ts,
         rt.doc,
@@ -2756,6 +2866,10 @@ export const CanvasViewport = React.forwardRef<
 
     // Double-click empty space in Select tool -> create a new TextObject right there
     if (toolStateRef.current.activeTool === 'select') {
+      const paper = getEffectivePaperLayout(rt.doc.background);
+      if (paper && !findPaperPageAtPoint(paper, worldPt)) {
+        return;
+      }
       const draft = createDraftObjectForTool(
         'text',
         worldPt,
@@ -2849,9 +2963,18 @@ export const CanvasViewport = React.forwardRef<
       onPointerMove={handlePointerMove}
       onPointerUp={(e) => finishInteraction(e, false)}
       onPointerCancel={(e) => finishInteraction(e, true)}
-      onPointerLeave={() => {
+      onLostPointerCapture={(e) => finishInteraction(e, true)}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'pen' && runtimeRef.current) {
+          runtimeRef.current.lastPenTimestamp = performance.now();
+        }
+      }}
+      onPointerLeave={(e) => {
         const rt = runtimeRef.current;
         if (!rt) return;
+        if (e.pointerType === 'pen') {
+          rt.lastPenTimestamp = performance.now();
+        }
         if (rt.eraserCursorWorld) {
           rt.eraserCursorWorld = null;
           scheduleRender({ overlay: true });

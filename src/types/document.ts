@@ -409,6 +409,60 @@ export type BackgroundTexture =
   | 'drafting'
   | 'blueprint-grain';
 
+export type CanvasLayoutMode = 'infinite' | 'paper';
+
+export type PaperSizePreset = 'a4' | 'letter' | 'b5' | 'a5';
+
+export type PaperOrientation = 'portrait' | 'landscape';
+
+export type PaperMarginPreset = 'narrow' | 'standard' | 'wide';
+
+export interface PaperMargins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface PaperLayoutConfig {
+  size: PaperSizePreset;
+  orientation: PaperOrientation;
+  /** Logical page width in world CSS pixels (at 96 DPI). */
+  width: number;
+  /** Logical page height in world CSS pixels (at 96 DPI). */
+  height: number;
+  margins: PaperMargins;
+  pageCount: number;
+  /** Vertical gap in world pixels between consecutive paper pages. */
+  pageGap: number;
+}
+
+export const PAPER_SIZE_DIMENSIONS_PX: Record<
+  PaperSizePreset,
+  { width: number; height: number }
+> = {
+  a4: { width: 794, height: 1123 },
+  letter: { width: 816, height: 1056 },
+  b5: { width: 665, height: 945 },
+  a5: { width: 559, height: 794 },
+};
+
+export const PAPER_MARGIN_PRESETS: Record<PaperMarginPreset, PaperMargins> = {
+  narrow: { top: 44, right: 36, bottom: 44, left: 52 },
+  standard: { top: 64, right: 48, bottom: 56, left: 76 },
+  wide: { top: 80, right: 72, bottom: 72, left: 96 },
+};
+
+export const DEFAULT_PAPER_LAYOUT: PaperLayoutConfig = {
+  size: 'a4',
+  orientation: 'portrait',
+  width: PAPER_SIZE_DIMENSIONS_PX.a4.width,
+  height: PAPER_SIZE_DIMENSIONS_PX.a4.height,
+  margins: { ...PAPER_MARGIN_PRESETS.standard },
+  pageCount: 1,
+  pageGap: 40,
+};
+
 export interface BoardBackground {
   type: BackgroundType;
   backgroundColor: string;
@@ -433,6 +487,10 @@ export interface BoardBackground {
   marginOffset?: number;
   texture: BackgroundTexture;
   presetId?: string;
+  /** Canvas layout mode: omitted or `'infinite'` = infinite whiteboard, `'paper'` = fixed-margin notebook paper. */
+  layoutMode?: CanvasLayoutMode;
+  /** Fixed paper dimensions, margins, and page stack configuration when `layoutMode === 'paper'`. */
+  paper?: PaperLayoutConfig;
 }
 
 export interface BackgroundPreset {

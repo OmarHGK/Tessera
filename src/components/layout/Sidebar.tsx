@@ -9,10 +9,12 @@ import {
   Download,
   Edit3,
   FilePlus2,
+  FileText,
   Folder,
   FolderInput,
   FolderPlus,
   LayoutTemplate,
+  Maximize2,
   MoreHorizontal,
   Palette,
   Plus,
@@ -27,12 +29,19 @@ import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import {
   BUILT_IN_BACKGROUND_PRESETS,
+  PAPER_MARGIN_PRESETS,
   type BackgroundPreset,
   type BoardBackground,
+  type CanvasLayoutMode,
+  type PaperLayoutConfig,
+  type PaperMarginPreset,
+  type PaperOrientation,
+  type PaperSizePreset,
 } from '../../types/document';
 import type { BoardMeta, Notebook, NotebookIcon, Section } from '../../types/library';
 import {
   areBoardBackgroundsEqual,
+  createPaperLayout,
   describeBoardBackground,
   resolveNotebookDefaultBackground,
 } from '../../utils/documentFactory';
@@ -141,7 +150,30 @@ export function Sidebar({
   const [creatingBoardWithTemplate, setCreatingBoardWithTemplate] = useState<{
     notebook: Notebook;
     sectionId: string | null;
+    initialLayoutMode?: CanvasLayoutMode;
   } | null>(null);
+
+  // Quick-create menu popover (Board vs Paper choice)
+  const [topNewMenuOpen, setTopNewMenuOpen] = useState(false);
+  const topNewMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!topNewMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (topNewMenuRef.current && !topNewMenuRef.current.contains(e.target as Node)) {
+        setTopNewMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTopNewMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [topNewMenuOpen]);
 
   // Move board dialog state
   const [movingBoard, setMovingBoard] = useState<BoardMeta | null>(null);
@@ -159,6 +191,7 @@ export function Sidebar({
       setSidebarWidth(e.clientX);
     };
     const onUp = () => {
+      if (!resizingRef.current) return;
       resizingRef.current = false;
       document.body.style.cursor = '';
     };
@@ -213,6 +246,8 @@ export function Sidebar({
     sectionId: string | null = null,
     initialTitle?: string,
     overrideBackground?: BoardBackground,
+    layoutMode: CanvasLayoutMode = 'infinite',
+    paperOverride?: Partial<PaperLayoutConfig>,
   ) => {
     let targetNbId = notebookId ?? activeNotebookId ?? tree.notebooks[0]?.notebook.id;
     if (!targetNbId) {
@@ -225,11 +260,17 @@ export function Sidebar({
       targetNbId = nb.id;
     }
 
-    const title = initialTitle?.trim() || 'Untitled Board';
+    const effectiveMode: CanvasLayoutMode =
+      overrideBackground?.layoutMode === 'paper' ? 'paper' : layoutMode;
+    const title =
+      initialTitle?.trim() ||
+      (effectiveMode === 'paper' ? 'Untitled Paper' : 'Untitled Board');
     const meta = await createBoard({
       notebookId: targetNbId,
       sectionId,
       title,
+      layoutMode: effectiveMode,
+      ...(paperOverride ? { paper: paperOverride } : {}),
       ...(overrideBackground ? { background: { ...overrideBackground } } : {}),
     });
     await openBoard(meta.id);
@@ -241,6 +282,45 @@ export function Sidebar({
         scope: 'tree',
       });
     }
+  };
+
+  const openNewChoiceMenu = (
+    e: React.MouseEvent,
+    notebook: Notebook,
+    sectionId: string | null,
+  ) => {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setContextMenu({
+      x: rect.left,
+      y: rect.bottom + 4,
+      items: [
+        {
+          id: 'new-board',
+          label: 'New Board (Infinite Canvas)',
+          icon: <Maximize2 size={13} />,
+          onSelect: () => void handleCreateBoard(notebook.id, sectionId, undefined, undefined, 'infinite'),
+        },
+        {
+          id: 'new-paper',
+          label: 'New Paper (Fixed Margins)',
+          icon: <FileText size={13} />,
+          onSelect: () => void handleCreateBoard(notebook.id, sectionId, undefined, undefined, 'paper'),
+        },
+        { id: 'div-new', divider: true },
+        {
+          id: 'new-custom',
+          label: 'Custom Template & Paper…',
+          icon: <LayoutTemplate size={13} />,
+          onSelect: () =>
+            setCreatingBoardWithTemplate({
+              notebook,
+              sectionId,
+              initialLayoutMode: 'infinite',
+            }),
+        },
+      ],
+    });
   };
 
   const commitRename = async () => {
@@ -490,11 +570,17 @@ export function Sidebar({
           id: 'new-board',
           label: 'New Direct Board',
           icon: <FilePlus2 size={13} />,
-          onSelect: () => void handleCreateBoard(nb.id, null),
+          onSelect: () => void handleCreateBoard(nb.id, null, undefined, undefined, 'infinite'),
+        },
+        {
+          id: 'new-paper',
+          label: 'New Direct Paper',
+          icon: <FileText size={13} />,
+          onSelect: () => void handleCreateBoard(nb.id, null, undefined, undefined, 'paper'),
         },
         {
           id: 'new-board-template',
-          label: 'New Board with Template…',
+          label: 'New with Template & Paper…',
           icon: <LayoutTemplate size={13} />,
           onSelect: () =>
             setCreatingBoardWithTemplate({ notebook: nb, sectionId: null }),
@@ -560,13 +646,19 @@ export function Sidebar({
           id: 'new-board',
           label: 'New Board in Section',
           icon: <FilePlus2 size={13} />,
-          onSelect: () => void handleCreateBoard(sec.notebookId, sec.id),
+          onSelect: () => void handleCreateBoard(sec.notebookId, sec.id, undefined, undefined, 'infinite'),
+        },
+        {
+          id: 'new-paper',
+          label: 'New Paper in Section',
+          icon: <FileText size={13} />,
+          onSelect: () => void handleCreateBoard(sec.notebookId, sec.id, undefined, undefined, 'paper'),
         },
         ...(parentNb
           ? [
               {
                 id: 'new-board-template',
-                label: 'New Board with Template…',
+                label: 'New with Template & Paper…',
                 icon: <LayoutTemplate size={13} />,
                 onSelect: () =>
                   setCreatingBoardWithTemplate({
@@ -754,12 +846,23 @@ export function Sidebar({
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {/* Miniature surface color indicator */}
-          <span
-            className="h-3.5 w-3.5 shrink-0 rounded-[3px] border border-black/15 shadow-2xs dark:border-white/20"
-            style={{ backgroundColor: board.backgroundColor }}
-            title={`Surface: ${board.backgroundType}`}
-          />
+          {/* Miniature surface indicator: portrait page for Paper, square swatch for Board */}
+          {board.layoutMode === 'paper' ? (
+            <span
+              className="relative flex h-3.5 w-2.5 shrink-0 items-center justify-center rounded-[1.5px] border border-black/25 shadow-2xs dark:border-white/30"
+              style={{ backgroundColor: board.backgroundColor }}
+              title={`Paper (${board.backgroundType})`}
+              aria-label="Paper document"
+            >
+              <span className="h-[1px] w-1.5 rounded-full bg-current opacity-35" />
+            </span>
+          ) : (
+            <span
+              className="h-3.5 w-3.5 shrink-0 rounded-[3px] border border-black/15 shadow-2xs dark:border-white/20"
+              style={{ backgroundColor: board.backgroundColor }}
+              title={`Surface: ${board.backgroundType}`}
+            />
+          )}
           {isRenamingThis ? (
             <input
               type="text"
@@ -844,14 +947,95 @@ export function Sidebar({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void handleCreateBoard()}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-[6px] bg-[var(--accent-primary)] px-2.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-primary-hover)]"
-          >
-            <Plus size={13.5} />
-            <span>New Board</span>
-          </button>
+          <div className="relative flex-1" ref={topNewMenuRef}>
+            <button
+              type="button"
+              aria-label="New board or paper"
+              aria-haspopup="menu"
+              aria-expanded={topNewMenuOpen}
+              onClick={() => setTopNewMenuOpen((v) => !v)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[6px] bg-[var(--accent-primary)] px-2.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-primary-hover)]"
+            >
+              <Plus size={13.5} />
+              <span>New</span>
+              <ChevronDown size={12} className="ml-0.5 opacity-85" />
+            </button>
+
+            {topNewMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Create new canvas"
+                className="absolute right-0 left-0 mt-1.5 rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-lg)]"
+                style={{ zIndex: 'var(--z-popover)' }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setTopNewMenuOpen(false);
+                    void handleCreateBoard(undefined, null, undefined, undefined, 'infinite');
+                  }}
+                  className="flex w-full items-start gap-2 rounded-[5px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
+                >
+                  <Maximize2 size={14} className="mt-0.5 shrink-0 text-[var(--accent-primary)]" />
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                      New Board
+                    </div>
+                    <div className="text-[10.5px] leading-tight text-[var(--text-tertiary)]">
+                      Infinite whiteboard canvas
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setTopNewMenuOpen(false);
+                    void handleCreateBoard(undefined, null, undefined, undefined, 'paper');
+                  }}
+                  className="mt-0.5 flex w-full items-start gap-2 rounded-[5px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
+                >
+                  <FileText size={14} className="mt-0.5 shrink-0 text-[var(--accent-primary)]" />
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                      New Paper
+                    </div>
+                    <div className="text-[10.5px] leading-tight text-[var(--text-tertiary)]">
+                      Fixed-margin notebook page (A4)
+                    </div>
+                  </div>
+                </button>
+                {(() => {
+                  const targetNb =
+                    tree.notebooks.find((n) => n.notebook.id === activeNotebookId)
+                      ?.notebook ?? tree.notebooks[0]?.notebook;
+                  if (!targetNb) return null;
+                  return (
+                    <>
+                      <div className="my-1 border-t border-[var(--border-subtle)]" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setTopNewMenuOpen(false);
+                          setCreatingBoardWithTemplate({
+                            notebook: targetNb,
+                            sectionId: null,
+                            initialLayoutMode: 'infinite',
+                          });
+                        }}
+                        className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <LayoutTemplate size={13} className="shrink-0" />
+                        <span className="truncate">Custom Template &amp; Paper…</span>
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
           <IconButton
             label="New Notebook"
             size="md"
@@ -1242,12 +1426,9 @@ export function Sidebar({
                           <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex focus-within:flex">
                             <button
                               type="button"
-                              title="New direct board"
+                              title="New board or paper"
                               aria-label={`New board in ${notebook.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleCreateBoard(notebook.id, null);
-                              }}
+                              onClick={(e) => openNewChoiceMenu(e, notebook, null)}
                               className="rounded-[4px] p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-active)] hover:text-[var(--text-primary)]"
                             >
                               <Plus size={13} />
@@ -1405,14 +1586,8 @@ export function Sidebar({
                                     <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                                       <button
                                         type="button"
-                                        title="New board in section"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          void handleCreateBoard(
-                                            notebook.id,
-                                            section.id,
-                                          );
-                                        }}
+                                        title="New board or paper in section"
+                                        onClick={(e) => openNewChoiceMenu(e, notebook, section.id)}
                                         className="rounded-[4px] p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-active)] hover:text-[var(--text-primary)]"
                                       >
                                         <Plus size={12.5} />
@@ -1437,19 +1612,41 @@ export function Sidebar({
                                   {!isSecCollapsed && (
                                     <div className="space-y-0.5">
                                       {boards.length === 0 ? (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleCreateBoard(
-                                              notebook.id,
-                                              section.id,
-                                            )
-                                          }
-                                          className="ml-6 flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11px] text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
-                                        >
-                                          <Plus size={11} />
-                                          <span>Add board to section</span>
-                                        </button>
+                                        <div className="ml-6 flex items-center gap-1.5 py-0.5 text-[11px] text-[var(--text-tertiary)]">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void handleCreateBoard(
+                                                notebook.id,
+                                                section.id,
+                                                undefined,
+                                                undefined,
+                                                'infinite',
+                                              )
+                                            }
+                                            className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+                                          >
+                                            <Plus size={11} />
+                                            <span>Board</span>
+                                          </button>
+                                          <span>·</span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void handleCreateBoard(
+                                                notebook.id,
+                                                section.id,
+                                                undefined,
+                                                undefined,
+                                                'paper',
+                                              )
+                                            }
+                                            className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+                                          >
+                                            <FileText size={11} />
+                                            <span>Paper</span>
+                                          </button>
+                                        </div>
                                       ) : (
                                         boards.map((board) =>
                                           renderBoardRow(board, 'pl-6', 'tree'),
@@ -1462,16 +1659,27 @@ export function Sidebar({
                             })}
 
                             {isEmpty && (
-                              <div className="ml-3 flex items-center gap-1.5 py-1 text-[11px] text-[var(--text-tertiary)]">
+                              <div className="ml-3 flex flex-wrap items-center gap-1 py-1 text-[11px] text-[var(--text-tertiary)]">
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    void handleCreateBoard(notebook.id, null)
+                                    void handleCreateBoard(notebook.id, null, undefined, undefined, 'infinite')
                                   }
                                   className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                                 >
                                   <Plus size={11} />
-                                  <span>New Board</span>
+                                  <span>Board</span>
+                                </button>
+                                <span>·</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCreateBoard(notebook.id, null, undefined, undefined, 'paper')
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                  <FileText size={11} />
+                                  <span>Paper</span>
                                 </button>
                                 <span>·</span>
                                 <button
@@ -1598,15 +1806,29 @@ export function Sidebar({
         />
       )}
 
-      {/* New Board with Template Override Dialog */}
+      {/* New Board or Paper with Template Override Dialog */}
       {creatingBoardWithTemplate && (
         <NewBoardWithTemplateModal
           notebook={creatingBoardWithTemplate.notebook}
+          initialLayoutMode={creatingBoardWithTemplate.initialLayoutMode ?? 'infinite'}
           appDefaultBackground={defaultBackground}
           customPresets={customBackgroundPresets}
           onClose={() => setCreatingBoardWithTemplate(null)}
-          onCreate={async (title, chosenBackground, updateNbDefault) => {
+          onCreate={async (title, chosenBackground, updateNbDefault, layoutMode, paperConfig) => {
             const { notebook, sectionId } = creatingBoardWithTemplate;
+            const bgForCreate: BoardBackground =
+              layoutMode === 'paper'
+                ? {
+                    ...chosenBackground,
+                    layoutMode: 'paper',
+                    paper: paperConfig,
+                    marginGuides: true,
+                  }
+                : {
+                    ...chosenBackground,
+                    layoutMode: undefined,
+                    paper: undefined,
+                  };
             if (updateNbDefault) {
               await updateNotebook(notebook.id, {
                 defaultBackground: chosenBackground,
@@ -1617,7 +1839,9 @@ export function Sidebar({
               notebook.id,
               sectionId,
               title,
-              chosenBackground,
+              bgForCreate,
+              layoutMode,
+              layoutMode === 'paper' ? paperConfig : undefined,
             );
           }}
         />
@@ -2082,12 +2306,14 @@ function NotebookCustomizeModal({
 
 function NewBoardWithTemplateModal({
   notebook,
+  initialLayoutMode = 'infinite',
   appDefaultBackground,
   customPresets,
   onClose,
   onCreate,
 }: {
   notebook: Notebook;
+  initialLayoutMode?: CanvasLayoutMode;
   appDefaultBackground: BoardBackground;
   customPresets: readonly BackgroundPreset[];
   onClose: () => void;
@@ -2095,13 +2321,22 @@ function NewBoardWithTemplateModal({
     title: string,
     background: BoardBackground,
     updateNotebookDefault: boolean,
+    layoutMode: CanvasLayoutMode,
+    paperConfig: PaperLayoutConfig,
   ) => Promise<void>;
 }) {
   const notebookDefaultBg = resolveNotebookDefaultBackground(
     notebook,
     appDefaultBackground,
   );
-  const [title, setTitle] = useState('Untitled Board');
+  const [layoutMode, setLayoutMode] = useState<CanvasLayoutMode>(initialLayoutMode);
+  const [title, setTitle] = useState(
+    initialLayoutMode === 'paper' ? 'Untitled Paper' : 'Untitled Board',
+  );
+  const [titleTouched, setTitleTouched] = useState(false);
+  const [paperSize, setPaperSize] = useState<PaperSizePreset>('a4');
+  const [orientation, setOrientation] = useState<PaperOrientation>('portrait');
+  const [marginPreset, setMarginPreset] = useState<PaperMarginPreset>('standard');
   const [selectedBg, setSelectedBg] = useState<BoardBackground>({
     ...notebookDefaultBg,
   });
@@ -2109,11 +2344,28 @@ function NewBoardWithTemplateModal({
 
   const isOverride = !areBoardBackgroundsEqual(selectedBg, notebookDefaultBg);
 
+  const handleModeChange = (nextMode: CanvasLayoutMode) => {
+    setLayoutMode(nextMode);
+    if (!titleTouched) {
+      setTitle(nextMode === 'paper' ? 'Untitled Paper' : 'Untitled Board');
+    }
+  };
+
   const handleSubmit = () => {
+    const paperConfig = createPaperLayout({
+      size: paperSize,
+      orientation,
+      marginPreset,
+      margins: PAPER_MARGIN_PRESETS[marginPreset],
+      pageCount: 1,
+    });
+    const fallbackTitle = layoutMode === 'paper' ? 'Untitled Paper' : 'Untitled Board';
     void onCreate(
-      title.trim() || 'Untitled Board',
+      title.trim() || fallbackTitle,
       selectedBg,
       isOverride && updateNbDefault,
+      layoutMode,
+      paperConfig,
     );
   };
 
@@ -2123,9 +2375,9 @@ function NewBoardWithTemplateModal({
       style={{ zIndex: 'var(--z-modal)' }}
       role="dialog"
       aria-modal="true"
-      aria-label="New Board with Template"
+      aria-label="New Board or Paper"
     >
-      <div className="w-full max-w-[400px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
+      <div className="w-full max-w-[420px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
           <div className="flex items-center gap-2">
             <NotebookIconGlyph
@@ -2134,7 +2386,7 @@ function NewBoardWithTemplateModal({
               size={15}
             />
             <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-              New Board in "{notebook.name}"
+              {layoutMode === 'paper' ? 'New Paper' : 'New Board'} in "{notebook.name}"
             </span>
           </div>
           <button
@@ -2147,17 +2399,69 @@ function NewBoardWithTemplateModal({
           </button>
         </div>
 
-        <div className="space-y-4 p-4">
+        <div className="space-y-3.5 p-4">
+          {/* Canvas Format Switcher */}
+          <div>
+            <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+              Canvas Format
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                aria-pressed={layoutMode === 'infinite'}
+                onClick={() => handleModeChange('infinite')}
+                className={`flex items-start gap-2 rounded-[7px] border p-2 text-left transition-colors ${
+                  layoutMode === 'infinite'
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <Maximize2 size={14} className="mt-0.5 shrink-0 text-[var(--accent-primary)]" />
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                    Infinite Board
+                  </div>
+                  <div className="text-[10px] leading-tight text-[var(--text-tertiary)]">
+                    Unbounded canvas
+                  </div>
+                </div>
+              </button>
+              <button
+                type="button"
+                aria-pressed={layoutMode === 'paper'}
+                onClick={() => handleModeChange('paper')}
+                className={`flex items-start gap-2 rounded-[7px] border p-2 text-left transition-colors ${
+                  layoutMode === 'paper'
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <FileText size={14} className="mt-0.5 shrink-0 text-[var(--accent-primary)]" />
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                    Fixed Paper
+                  </div>
+                  <div className="text-[10px] leading-tight text-[var(--text-tertiary)]">
+                    Margins &amp; pages
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
           <label className="block space-y-1">
             <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
-              Board Title
+              {layoutMode === 'paper' ? 'Paper Title' : 'Board Title'}
             </span>
             <input
               type="text"
               autoFocus
               value={title}
               onFocus={(e) => e.currentTarget.select()}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitleTouched(true);
+                setTitle(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleSubmit();
                 if (e.key === 'Escape') onClose();
@@ -2167,10 +2471,80 @@ function NewBoardWithTemplateModal({
             />
           </label>
 
+          {layoutMode === 'paper' && (
+            <div className="space-y-2.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+                    Paper Size
+                  </span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['a4', 'letter', 'b5', 'a5'] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setPaperSize(sz)}
+                        className={`rounded-[4px] border py-1 text-[10.5px] font-medium uppercase transition-colors ${
+                          paperSize === sz
+                            ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                            : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+                    Orientation
+                  </span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(['portrait', 'landscape'] as const).map((ori) => (
+                      <button
+                        key={ori}
+                        type="button"
+                        onClick={() => setOrientation(ori)}
+                        className={`rounded-[4px] border py-1 text-[10.5px] font-medium capitalize transition-colors ${
+                          orientation === ori
+                            ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                            : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        {ori}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div>
+                <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+                  Margins
+                </span>
+                <div className="grid grid-cols-3 gap-1">
+                  {(['narrow', 'standard', 'wide'] as const).map((mp) => (
+                    <button
+                      key={mp}
+                      type="button"
+                      onClick={() => setMarginPreset(mp)}
+                      className={`rounded-[4px] border py-1 text-[10.5px] font-medium capitalize transition-colors ${
+                        marginPreset === mp
+                          ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                          : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      {mp}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
-                Board Template
+                Surface Template
               </span>
               <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                 {describeBoardBackground(selectedBg, customPresets)}
@@ -2212,7 +2586,7 @@ function NewBoardWithTemplateModal({
             onClick={handleSubmit}
             className="rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
           >
-            Create Board
+            {layoutMode === 'paper' ? 'Create Paper' : 'Create Board'}
           </button>
         </div>
       </div>

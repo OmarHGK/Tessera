@@ -25,6 +25,7 @@ export function InspectorPanel() {
       setInspectorWidth(window.innerWidth - e.clientX);
     };
     const onUp = () => {
+      if (!resizingRef.current) return;
       resizingRef.current = false;
       document.body.style.cursor = '';
     };

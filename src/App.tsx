@@ -1,4 +1,4 @@
-import { AlertTriangle, Archive, FilePlus2, FolderInput, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Archive, FilePlus2, FileText, FolderInput, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CanvasContextMenu } from './components/canvas/CanvasContextMenu';
 import { Minimap } from './components/canvas/Minimap';
@@ -32,7 +32,7 @@ import {
 import { useLibraryStore } from './store/libraryStore';
 import { useSettingsStore } from './store/settingsStore';
 import { useWorkspaceStore } from './store/workspaceStore';
-import type { Point } from './types/document';
+import type { CanvasLayoutMode, Point } from './types/document';
 
 export default function App() {
   const activeDocument = useWorkspaceStore((s) => s.activeDocument);
@@ -275,7 +275,7 @@ export default function App() {
     }
   }, [createNotebook, loadTree, openBoard, addToast]);
 
-  const handleQuickCreateBoard = async () => {
+  const handleQuickCreateBoard = async (layoutMode: CanvasLayoutMode = 'infinite') => {
     const lib = useLibraryStore.getState();
     let nbId = lib.activeNotebookId ?? lib.tree.notebooks[0]?.notebook.id;
     if (!nbId) {
@@ -289,7 +289,8 @@ export default function App() {
     const meta = await createBoard({
       notebookId: nbId,
       sectionId: null,
-      title: 'Untitled Board',
+      title: layoutMode === 'paper' ? 'Untitled Paper' : 'Untitled Board',
+      layoutMode,
     });
     await openBoard(meta.id);
   };
@@ -479,11 +480,19 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleQuickCreateBoard()}
+                    onClick={() => void handleQuickCreateBoard('infinite')}
                     className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--accent-primary)] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
                   >
                     <FilePlus2 size={13} />
                     <span>New Board</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickCreateBoard('paper')}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                  >
+                    <FileText size={13} />
+                    <span>New Paper</span>
                   </button>
                 </div>
               </div>
@@ -564,14 +573,22 @@ export default function App() {
                   Think without boundaries. Create a fresh infinite board or
                   import a local `.tessera` document to begin.
                 </p>
-                <div className="mt-4 flex justify-center gap-2">
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleQuickCreateBoard()}
+                    onClick={() => void handleQuickCreateBoard('infinite')}
                     className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
                   >
                     <FilePlus2 size={13.5} />
                     <span>New Board</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickCreateBoard('paper')}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                  >
+                    <FileText size={13.5} />
+                    <span>New Paper</span>
                   </button>
                   <button
                     type="button"

@@ -405,6 +405,8 @@ export function createBrowserTesseraAPI(
           title: input.title,
           background: input.background,
           presetId: input.presetId,
+          layoutMode: input.layoutMode,
+          paper: input.paper,
           defaultBackground: notebookDefaultBackground,
           customPresets: state.settings.customBackgroundPresets,
           tags: input.tags,
@@ -425,6 +427,7 @@ export function createBrowserTesseraAPI(
           sortOrder: siblingCount,
           backgroundType: doc.background.type,
           backgroundColor: doc.background.backgroundColor,
+          layoutMode: doc.background.layoutMode === 'paper' ? 'paper' : 'infinite',
           objectCount: 0,
           tags: input.tags ?? [],
           createdAt: now,
@@ -479,6 +482,9 @@ export function createBrowserTesseraAPI(
           sectionId: targetSectionId,
           title: clonedDoc.title,
           filePath: `Library/${targetNotebookId}/${newId}.tessera`,
+          backgroundType: clonedDoc.background.type,
+          backgroundColor: clonedDoc.background.backgroundColor,
+          layoutMode: clonedDoc.background.layoutMode === 'paper' ? 'paper' : 'infinite',
           favorite: false,
           createdAt: now,
           updatedAt: now,
@@ -643,6 +649,7 @@ export function createBrowserTesseraAPI(
           meta.updatedAt = now;
           meta.backgroundType = savedDoc.background.type;
           meta.backgroundColor = savedDoc.background.backgroundColor;
+          meta.layoutMode = savedDoc.background.layoutMode === 'paper' ? 'paper' : 'infinite';
           meta.objectCount = objectCount;
           meta.checksum = checksum;
           meta.fileSizeBytes = serialized.length;
@@ -771,6 +778,7 @@ export function createBrowserTesseraAPI(
           sortOrder: Object.keys(state.boards).length,
           backgroundType: doc.background.type,
           backgroundColor: doc.background.backgroundColor,
+          layoutMode: doc.background.layoutMode === 'paper' ? 'paper' : 'infinite',
           objectCount: 0,
           tags: ['imported'],
           createdAt: now,
@@ -981,7 +989,7 @@ export function createBrowserTesseraAPI(
       async getInfo() {
         return {
           platform: 'web',
-          appVersion: '0.1.1',
+          appVersion: '0.1.2',
           storageLocation: state.settings.storageLocation,
           isPackaged: false,
           runtime: 'browser',

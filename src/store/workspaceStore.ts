@@ -470,6 +470,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
                   checksum: result.checksum,
                   backgroundType: snapshot.background.type,
                   backgroundColor: snapshot.background.backgroundColor,
+                  layoutMode: snapshot.background.layoutMode === 'paper' ? 'paper' : 'infinite',
                 }
               : null,
           };

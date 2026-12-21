@@ -6,7 +6,11 @@
  */
 
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { BackgroundType, BoardBackground } from '../../src/types/document';
+import type {
+  BackgroundType,
+  BoardBackground,
+  CanvasLayoutMode,
+} from '../../src/types/document';
 import type { ImportedAssetInfo } from '../../src/types/export';
 import type { BackupEntry } from '../../src/types/ipc';
 import type {
@@ -118,6 +122,8 @@ function mapBoardRow(row: Record<string, unknown>): BoardMeta {
     sortOrder: asNumber(row.sort_order),
     backgroundType: asString(row.background_type, 'dotted') as BackgroundType,
     backgroundColor: asString(row.background_color, '#F7F7F5'),
+    layoutMode:
+      asString(row.layout_mode, 'infinite') === 'paper' ? 'paper' : 'infinite',
     ...(thumbnailPath !== null ? { thumbnailPath } : {}),
     objectCount: asNumber(row.object_count),
     tags: parseTagsJson(row.tags_json),
@@ -256,6 +262,7 @@ export class StorageDatabase {
         sort_order INTEGER NOT NULL DEFAULT 0,
         background_type TEXT NOT NULL DEFAULT 'dotted',
         background_color TEXT NOT NULL DEFAULT '#F7F7F5',
+        layout_mode TEXT NOT NULL DEFAULT 'infinite',
         thumbnail_path TEXT,
         object_count INTEGER NOT NULL DEFAULT 0,
         tags_json TEXT NOT NULL DEFAULT '[]',
@@ -311,6 +318,17 @@ export class StorageDatabase {
     if (!hasDefaultBgColumn) {
       this.db.exec(
         'ALTER TABLE notebooks ADD COLUMN default_background_json TEXT',
+      );
+    }
+
+    // Backward-compatible migration: add layout_mode to legacy boards tables
+    const boardColumns = this.db.prepare('PRAGMA table_info(boards)').all();
+    const hasLayoutModeColumn = boardColumns.some(
+      (col) => asString(col.name) === 'layout_mode',
+    );
+    if (!hasLayoutModeColumn) {
+      this.db.exec(
+        "ALTER TABLE boards ADD COLUMN layout_mode TEXT NOT NULL DEFAULT 'infinite'",
       );
     }
 
@@ -598,14 +616,16 @@ export class StorageDatabase {
 
   insertBoard(meta: BoardMeta, contentText = ''): void {
     this.runInTransaction(() => {
+      const layoutMode: CanvasLayoutMode =
+        meta.layoutMode === 'paper' ? 'paper' : 'infinite';
       this.db
         .prepare(
           `INSERT INTO boards (
             id, notebook_id, section_id, title, file_path, favorite, sort_order,
-            background_type, background_color, thumbnail_path, object_count,
+            background_type, background_color, layout_mode, thumbnail_path, object_count,
             tags_json, content_text, created_at, updated_at, last_opened_at,
             checksum, file_size_bytes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           meta.id,
@@ -617,6 +637,7 @@ export class StorageDatabase {
           meta.sortOrder,
           meta.backgroundType,
           meta.backgroundColor,
+          layoutMode,
           meta.thumbnailPath ?? null,
           meta.objectCount,
           JSON.stringify(meta.tags ?? []),
@@ -633,13 +654,15 @@ export class StorageDatabase {
 
   updateBoard(meta: BoardMeta, contentText?: string): void {
     this.runInTransaction(() => {
+      const layoutMode: CanvasLayoutMode =
+        meta.layoutMode === 'paper' ? 'paper' : 'infinite';
       if (contentText !== undefined) {
         this.db
           .prepare(
             `UPDATE boards SET
               notebook_id = ?, section_id = ?, title = ?, file_path = ?,
               favorite = ?, sort_order = ?, background_type = ?, background_color = ?,
-              thumbnail_path = ?, object_count = ?, tags_json = ?, content_text = ?,
+              layout_mode = ?, thumbnail_path = ?, object_count = ?, tags_json = ?, content_text = ?,
               updated_at = ?, last_opened_at = ?, checksum = ?, file_size_bytes = ?
              WHERE id = ?`,
           )
@@ -652,6 +675,7 @@ export class StorageDatabase {
             meta.sortOrder,
             meta.backgroundType,
             meta.backgroundColor,
+            layoutMode,
             meta.thumbnailPath ?? null,
             meta.objectCount,
             JSON.stringify(meta.tags ?? []),
@@ -668,7 +692,7 @@ export class StorageDatabase {
             `UPDATE boards SET
               notebook_id = ?, section_id = ?, title = ?, file_path = ?,
               favorite = ?, sort_order = ?, background_type = ?, background_color = ?,
-              thumbnail_path = ?, object_count = ?, tags_json = ?,
+              layout_mode = ?, thumbnail_path = ?, object_count = ?, tags_json = ?,
               updated_at = ?, last_opened_at = ?, checksum = ?, file_size_bytes = ?
              WHERE id = ?`,
           )
@@ -681,6 +705,7 @@ export class StorageDatabase {
             meta.sortOrder,
             meta.backgroundType,
             meta.backgroundColor,
+            layoutMode,
             meta.thumbnailPath ?? null,
             meta.objectCount,
             JSON.stringify(meta.tags ?? []),

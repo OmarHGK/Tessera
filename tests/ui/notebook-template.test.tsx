@@ -296,13 +296,20 @@ describe('Per-Notebook Default Board Templates — Bridge, Store & UI', () => {
       expect(createdNb).toBeTruthy();
       expect(createdNb?.defaultBackground?.type).toBe('blueprint');
 
-      // 2. Create Board A in Notebook 2 -> automatically inherits Dark Blueprint
+      // 2. Create Board A in Notebook 2 via the Board/Paper choice menu -> automatically inherits Dark Blueprint
       const newBoardInNb2 = container.querySelector<HTMLButtonElement>(
         'button[aria-label="New board in Notebook 2"]',
       );
       expect(newBoardInNb2).toBeTruthy();
       await act(async () => {
         newBoardInNb2!.click();
+      });
+      const menuNewBoardA = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ).find((b) => b.textContent?.includes('New Board (Infinite Canvas)'));
+      expect(menuNewBoardA).toBeTruthy();
+      await act(async () => {
+        menuNewBoardA!.click();
         await new Promise((r) => setTimeout(r, 50));
       });
 
@@ -351,6 +358,13 @@ describe('Per-Notebook Default Board Templates — Bridge, Store & UI', () => {
       // 5. Create Board B in Notebook 2 -> STILL inherits Dark Blueprint (Board A's override did NOT change notebook default)
       await act(async () => {
         newBoardInNb2!.click();
+      });
+      const menuNewBoardB = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ).find((b) => b.textContent?.includes('New Board (Infinite Canvas)'));
+      expect(menuNewBoardB).toBeTruthy();
+      await act(async () => {
+        menuNewBoardB!.click();
         await new Promise((r) => setTimeout(r, 50));
       });
 
@@ -393,6 +407,13 @@ describe('Per-Notebook Default Board Templates — Bridge, Store & UI', () => {
 
       await act(async () => {
         newBoardInNb2!.click();
+      });
+      const menuNewBoardC = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ).find((b) => b.textContent?.includes('New Board (Infinite Canvas)'));
+      expect(menuNewBoardC).toBeTruthy();
+      await act(async () => {
+        menuNewBoardC!.click();
         await new Promise((r) => setTimeout(r, 50));
       });
 

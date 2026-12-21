@@ -6,7 +6,12 @@
  * or inside a Section), favorites, recents, drag-and-drop move operations, and search.
  */
 
-import type { BackgroundType, BoardBackground } from './document';
+import type {
+  BackgroundType,
+  BoardBackground,
+  CanvasLayoutMode,
+  PaperLayoutConfig,
+} from './document';
 
 export type NotebookIcon =
   | 'book'
@@ -60,6 +65,7 @@ export interface BoardMeta {
   sortOrder: number;
   backgroundType: BackgroundType;
   backgroundColor: string;
+  layoutMode?: CanvasLayoutMode;
   thumbnailPath?: string | null;
   objectCount: number;
   tags: string[];
@@ -142,6 +148,8 @@ export interface CreateBoardInput {
   title: string;
   background?: Partial<BoardBackground>;
   presetId?: string;
+  layoutMode?: CanvasLayoutMode;
+  paper?: Partial<PaperLayoutConfig>;
   tags?: string[];
 }
 

@@ -1,5 +1,6 @@
 import {
   Crosshair,
+  FilePlus2,
   Magnet,
   Map as MapIcon,
   Maximize,
@@ -12,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getCanvasController } from '../../store/canvasBridge';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { MAX_PAPER_PAGES, getEffectivePaperLayout } from '../../utils/paperLayout';
 import { Kbd } from '../common/UiPrimitives';
 
 export function ViewportControls() {
@@ -44,12 +46,48 @@ export function ViewportControls() {
   if (!activeDocument) return null;
 
   const zoomPercent = Math.round(camera.zoom * 100);
+  const paper = getEffectivePaperLayout(activeDocument.background);
+
+  const handleAddPaperPage = () => {
+    if (!paper || paper.pageCount >= MAX_PAPER_PAGES) return;
+    const nextPaper = { ...paper, pageCount: paper.pageCount + 1 };
+    const controller = getCanvasController();
+    if (controller) {
+      controller.updateBackground({ paper: nextPaper }, { label: 'Add Paper Page' });
+    } else {
+      useWorkspaceStore.getState().updateActiveBoardBackground({ paper: nextPaper });
+    }
+  };
 
   return (
     <div
       className="pointer-events-none absolute bottom-4 left-4 flex flex-col items-start gap-1.5"
       style={{ zIndex: 'var(--z-canvas-hud)' }}
     >
+      {/* Fixed Paper Page Indicator & Quick Add Page */}
+      {paper && (
+        <div
+          aria-label="Paper pages indicator"
+          className="tessera-float pointer-events-auto inline-flex h-6 items-center gap-1.5 rounded-[var(--radius-md)] pr-1 pl-2 text-[10.5px] text-[var(--text-secondary)]"
+        >
+          <span className="font-mono-tech font-medium">
+            {paper.size.toUpperCase()} · {paper.pageCount}{' '}
+            {paper.pageCount === 1 ? 'page' : 'pages'}
+          </span>
+          <button
+            type="button"
+            disabled={paper.pageCount >= MAX_PAPER_PAGES}
+            onClick={handleAddPaperPage}
+            title="Append a new fixed-margin page"
+            aria-label="Add paper page"
+            className="inline-flex h-4.5 items-center gap-0.5 rounded-[4px] bg-[var(--accent-soft)] px-1.5 text-[10px] font-medium text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-primary)] hover:text-white disabled:opacity-40"
+          >
+            <FilePlus2 size={10} />
+            <span>Add Page</span>
+          </button>
+        </div>
+      )}
+
       {/* Live World Coordinates Readout (stacked above controls so it never collides with bottom-center dock) */}
       {canvasDefaults.showCoordinates && (
         <div

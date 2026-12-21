@@ -7,6 +7,7 @@
  */
 
 import type { BoardDocument, Bounds, Camera, Point } from '../types/document';
+import { getEffectivePaperLayout, getPaperTotalBounds } from '../utils/paperLayout';
 import { getViewportWorldBounds } from './camera';
 import { computeDocumentBounds, expandBounds, unionBounds } from './geometry';
 import { renderBoardToCanvas } from './renderers/objectRenderer';
@@ -42,8 +43,10 @@ export function renderBoardMinimap(
 
   const vpBounds = getViewportWorldBounds(camera, viewport);
   const docBounds = computeDocumentBounds(doc, 120);
+  const paper = getEffectivePaperLayout(doc.background);
+  const paperBounds = paper ? expandBounds(getPaperTotalBounds(paper), 40) : null;
   const combined =
-    unionBounds([docBounds, vpBounds]) ??
+    unionBounds([docBounds, paperBounds, vpBounds]) ??
     expandBounds(vpBounds, 200);
 
   // Ensure minimum world span so minimap looks calm on empty boards

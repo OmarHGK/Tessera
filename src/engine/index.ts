@@ -13,7 +13,7 @@
  * - 3-layer React `<CanvasViewport />` component & imperative `CanvasController`
  */
 
-export const ENGINE_VERSION = '0.1.1';
+export const ENGINE_VERSION = '0.1.2';
 
 // Public types
 export type {
@@ -180,3 +180,11 @@ export {
   createHollowCircleCursor,
   getCursorForTool,
 } from './CanvasViewport';
+
+// Fixed-Margin Paper Layout Helpers
+export {
+  getEffectivePaperLayout,
+  getPaperPageRects,
+  getPaperTotalBounds,
+  isPaperBackground,
+} from '../utils/paperLayout';

@@ -23,6 +23,7 @@ import type {
   StrokeStyle,
   TextObject,
 } from '../../types/document';
+import { getEffectivePaperLayout, getPaperPageRects } from '../../utils/paperLayout';
 import { renderBackgroundToCanvas } from '../backgroundRenderer';
 import { computeConnectorRoute } from '../connectors';
 import { isDarkColor, renderInkStrokeToCanvas } from '../strokes/strokeRenderer';
@@ -1099,19 +1100,47 @@ export function renderBoardToCanvas(
   ctx.rect(0, 0, viewport.width, viewport.height);
   ctx.clip();
 
+  const paper = getEffectivePaperLayout(doc.background);
   if (includeBackground && !transparent) {
     renderBackgroundToCanvas(ctx, doc.background, camera, viewport, {
       resolveImage: options?.resolveImage,
     });
   } else if (!transparent) {
-    ctx.fillStyle = doc.background.backgroundColor || '#FAF9F7';
-    ctx.fillRect(0, 0, viewport.width, viewport.height);
+    if (paper) {
+      const darkPaper = isDarkColor(doc.background.backgroundColor || '#FAF9F7');
+      ctx.fillStyle = darkPaper ? '#0C121B' : '#E6E8EC';
+      ctx.fillRect(0, 0, viewport.width, viewport.height);
+      const pages = getPaperPageRects(paper);
+      ctx.fillStyle = doc.background.backgroundColor || '#FAF9F7';
+      ctx.strokeStyle = darkPaper ? 'rgba(148,163,184,0.3)' : 'rgba(15,23,42,0.18)';
+      ctx.lineWidth = 1;
+      for (const p of pages) {
+        const sx = (p.sheet.x - camera.x) * camera.zoom + viewport.width * 0.5;
+        const sy = (p.sheet.y - camera.y) * camera.zoom + viewport.height * 0.5;
+        const sw = p.sheet.width * camera.zoom;
+        const sh = p.sheet.height * camera.zoom;
+        ctx.fillRect(sx, sy, sw, sh);
+        ctx.strokeRect(sx, sy, sw, sh);
+      }
+    } else {
+      ctx.fillStyle = doc.background.backgroundColor || '#FAF9F7';
+      ctx.fillRect(0, 0, viewport.width, viewport.height);
+    }
   }
 
   // Transform into world space relative to caller's transform
   ctx.translate(viewport.width * 0.5, viewport.height * 0.5);
   ctx.scale(camera.zoom, camera.zoom);
   ctx.translate(-camera.x, -camera.y);
+
+  if (paper) {
+    const pages = getPaperPageRects(paper);
+    ctx.beginPath();
+    for (const p of pages) {
+      ctx.rect(p.sheet.x, p.sheet.y, p.sheet.width, p.sheet.height);
+    }
+    ctx.clip();
+  }
 
   const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
   const renderContext: ObjectRenderContext = {

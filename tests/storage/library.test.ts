@@ -845,4 +845,81 @@ describe('Tessera Storage — Directory Layout, Library CRUD, Moves & Search', (
       (await svc.board.load(newBoardAfterUpdate.id)).document.background.type,
     ).toBe('graph');
   });
+
+  it('persists layout_mode for Paper boards in SQLite and migrates legacy boards tables', async () => {
+    const { storageRoot, userDataPath } = await createTempEnv();
+    await fs.mkdir(path.join(storageRoot, 'Library', 'legacy-paper-nb'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(storageRoot, 'Settings'), { recursive: true });
+
+    const dbPath = path.join(storageRoot, 'tessera.db');
+    const legacyDb = new DatabaseSync(dbPath);
+    const now = new Date().toISOString();
+    legacyDb.exec(`
+      CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO schema_meta (key, value) VALUES ('schema_version', '1'), ('seeded', '1');
+      CREATE TABLE notebooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL DEFAULT 'book',
+        accent_color TEXT NOT NULL DEFAULT '#2563EB',
+        default_background_json TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        collapsed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE boards (
+        id TEXT PRIMARY KEY,
+        notebook_id TEXT NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+        section_id TEXT,
+        title TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        favorite INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        background_type TEXT NOT NULL DEFAULT 'dotted',
+        background_color TEXT NOT NULL DEFAULT '#F7F7F5',
+        thumbnail_path TEXT,
+        object_count INTEGER NOT NULL DEFAULT 0,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        content_text TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_opened_at TEXT,
+        checksum TEXT,
+        file_size_bytes INTEGER
+      );
+      INSERT INTO notebooks (id, name, icon, accent_color, sort_order, collapsed, created_at, updated_at)
+      VALUES ('legacy-paper-nb', 'Notes', 'book', '#2563EB', 0, 0, '${now}', '${now}');
+      INSERT INTO boards (id, notebook_id, title, file_path, created_at, updated_at)
+      VALUES ('legacy-b1', 'legacy-paper-nb', 'Old Infinite', 'Library/legacy-paper-nb/legacy-b1.tessera', '${now}', '${now}');
+    `);
+    legacyDb.close();
+
+    const svc = await openStorage(storageRoot, userDataPath);
+    const tree1 = await svc.library.getTree();
+    const oldMeta = tree1.notebooks[0].directBoards.find((b) => b.id === 'legacy-b1');
+    expect(oldMeta?.layoutMode).toBe('infinite');
+
+    const paperMeta = await svc.library.createBoard({
+      notebookId: 'legacy-paper-nb',
+      title: 'Calculus Sheet',
+      layoutMode: 'paper',
+      paper: { size: 'a4', pageCount: 2 },
+    });
+    expect(paperMeta.layoutMode).toBe('paper');
+
+    await svc.close();
+    const reopened = await openStorage(storageRoot, userDataPath);
+    const tree2 = await reopened.library.getTree();
+    const reloadedPaper = tree2.notebooks[0].directBoards.find((b) => b.id === paperMeta.id);
+    expect(reloadedPaper?.layoutMode).toBe('paper');
+
+    const loadedDoc = await reopened.board.load(paperMeta.id);
+    expect(loadedDoc.checksumValid).toBe(true);
+    expect(loadedDoc.document.background.layoutMode).toBe('paper');
+    expect(loadedDoc.document.background.paper?.size).toBe('a4');
+    expect(loadedDoc.document.background.paper?.pageCount).toBe(2);
+  });
 });

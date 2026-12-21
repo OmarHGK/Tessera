@@ -16,7 +16,34 @@ import {
   type BoardBackground,
   type BoardDocument,
   type BoardLayer,
+  type CanvasLayoutMode,
+  type PaperLayoutConfig,
 } from '../types/document';
+import {
+  arePaperLayoutsEqual,
+  createPaperLayout,
+  getInitialPaperCamera,
+  normalizePaperLayout,
+} from './paperLayout';
+
+export {
+  arePaperLayoutsEqual,
+  clampCameraToPaper,
+  clampPointToBounds,
+  createPaperBackground,
+  createPaperLayout,
+  detectPaperMarginPreset,
+  findNearestPaperPage,
+  findPaperPageAtPoint,
+  getEffectivePaperLayout,
+  getInitialPaperCamera,
+  getPaperPageRects,
+  getPaperTotalBounds,
+  isPaperBackground,
+  normalizePaperLayout,
+  resolvePaperSizeDimensions,
+  type PaperPageRect,
+} from './paperLayout';
 
 const VALID_BACKGROUND_TYPES = new Set<BackgroundType>([
   'blank',
@@ -198,6 +225,12 @@ export function normalizeBoardBackground(
   if (typeof src.presetId === 'string' && src.presetId.trim().length > 0) {
     normalized.presetId = src.presetId.trim();
   }
+  if (src.layoutMode === 'paper') {
+    normalized.layoutMode = 'paper';
+    normalized.paper = normalizePaperLayout(src.paper);
+  } else if (src.layoutMode === 'infinite') {
+    normalized.layoutMode = 'infinite';
+  }
 
   return normalized;
 }
@@ -251,6 +284,14 @@ export function areBoardBackgroundsEqual(
       return false;
     }
   }
+  if ((a.layoutMode ?? 'infinite') !== (b.layoutMode ?? 'infinite')) {
+    return false;
+  }
+  if (a.layoutMode === 'paper') {
+    if (!arePaperLayoutsEqual(a.paper, b.paper)) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -259,17 +300,24 @@ export function describeBoardBackground(
   customPresets: readonly BackgroundPreset[] = [],
 ): string {
   const allPresets = [...BUILT_IN_BACKGROUND_PRESETS, ...customPresets];
-  if (bg.presetId) {
-    const byId = allPresets.find((p) => p.id === bg.presetId);
-    if (byId && areBoardBackgroundsEqual(bg, byId.background)) {
-      return byId.name;
+  const isPaper = bg.layoutMode === 'paper';
+  const baseBg: BoardBackground = isPaper
+    ? { ...bg, layoutMode: undefined, paper: undefined }
+    : bg;
+  const paperSuffix = isPaper
+    ? ` · ${(bg.paper?.size ?? 'a4').toUpperCase()} Paper`
+    : '';
+  if (baseBg.presetId) {
+    const byId = allPresets.find((p) => p.id === baseBg.presetId);
+    if (byId && areBoardBackgroundsEqual(baseBg, byId.background)) {
+      return `${byId.name}${paperSuffix}`;
     }
   }
-  const byMatch = allPresets.find((p) => areBoardBackgroundsEqual(bg, p.background));
+  const byMatch = allPresets.find((p) => areBoardBackgroundsEqual(baseBg, p.background));
   if (byMatch) {
-    return byMatch.name;
+    return `${byMatch.name}${paperSuffix}`;
   }
-  return `Custom ${BACKGROUND_TYPE_LABELS[bg.type] ?? bg.type}`;
+  return `Custom ${BACKGROUND_TYPE_LABELS[bg.type] ?? bg.type}${paperSuffix}`;
 }
 
 export function createDefaultLayer(): BoardLayer {
@@ -288,6 +336,8 @@ export interface CreateBoardDocumentOptions {
   title: string;
   background?: Partial<BoardBackground>;
   presetId?: string;
+  layoutMode?: CanvasLayoutMode;
+  paper?: Partial<PaperLayoutConfig>;
   /** Notebook or app default background used when no explicit presetId or complete background is passed. */
   defaultBackground?: BoardBackground;
   customPresets?: readonly BackgroundPreset[];
@@ -318,13 +368,38 @@ export function createEmptyBoardDocument(
     };
   }
 
+  const effectiveLayoutMode: CanvasLayoutMode =
+    options.layoutMode ??
+    (background.layoutMode === 'paper' ? 'paper' : 'infinite');
+
+  if (effectiveLayoutMode === 'paper') {
+    const paper = createPaperLayout({
+      ...(background.paper ?? {}),
+      ...(options.paper ?? {}),
+    });
+    background = {
+      ...background,
+      layoutMode: 'paper',
+      paper,
+      marginGuides: options.background?.marginGuides ?? true,
+    };
+  } else if (options.layoutMode === 'infinite') {
+    const { paper: _dropPaper, layoutMode: _dropMode, ...infiniteBg } = background;
+    background = infiniteBg;
+  }
+
+  const isPaper = background.layoutMode === 'paper' && Boolean(background.paper);
+  const initialCamera = isPaper
+    ? getInitialPaperCamera(background.paper!)
+    : { ...DEFAULT_CAMERA };
+
   return {
     schemaVersion: DOCUMENT_SCHEMA_VERSION,
     id: options.id ?? createId(),
-    title: options.title.trim() || 'Untitled Board',
+    title: options.title.trim() || (isPaper ? 'Untitled Paper' : 'Untitled Board'),
     createdAt: now,
     updatedAt: now,
-    camera: { ...DEFAULT_CAMERA },
+    camera: initialCamera,
     background,
     objects: {},
     objectOrder: [],

@@ -14,7 +14,13 @@ import type {
   BackgroundTexture,
   BoardBackground,
   Camera,
+  PaperLayoutConfig,
 } from '../types/document';
+import {
+  getEffectivePaperLayout,
+  getPaperPageRects,
+  type PaperPageRect,
+} from '../utils/paperLayout';
 import { getViewportWorldBounds, worldToScreen } from './camera';
 import { isDarkColor } from './strokes/strokeRenderer';
 import type { BackgroundRenderOptions, ViewportSize } from './types';
@@ -498,6 +504,435 @@ function drawBackgroundImage(
   ctx.restore();
 }
 
+function drawPaperSurfaceToCanvas(
+  ctx: CanvasRenderingContext2D,
+  background: BoardBackground,
+  paper: PaperLayoutConfig,
+  camera: Camera,
+  viewport: ViewportSize,
+  options?: BackgroundRenderOptions,
+): void {
+  const darkPaper = isDarkColor(background.backgroundColor || '#FAF9F7');
+  // 1. Calm desk surround
+  ctx.fillStyle = darkPaper ? '#0C121B' : '#E6E8EC';
+  ctx.fillRect(0, 0, viewport.width, viewport.height);
+
+  const worldBounds = getViewportWorldBounds(camera, viewport);
+  const pages = getPaperPageRects(paper);
+  const totalPages = pages.length;
+
+  const baseSpacing = Math.max(6, background.gridSpacing || 24);
+  const majorInterval = Math.max(0, Math.floor(background.majorGridInterval || 0));
+  const minorColor = background.gridColor || '#8B9CB0';
+  const majorColor = background.majorGridColor || minorColor;
+  const baseOpacity = clamp(background.gridOpacity ?? 0.25, 0, 1);
+  const baseMajorOpacity = clamp(
+    background.majorGridOpacity ?? Math.min(1, baseOpacity * 1.55),
+    0,
+    1,
+  );
+  const thickness = clamp(background.gridThickness || 1, 0.4, 5);
+  const isRuled = background.type === 'ruled' || background.type === 'narrow-ruled';
+
+  const texturePattern =
+    background.texture && background.texture !== 'none'
+      ? getBackgroundTexturePattern(ctx, background.texture, darkPaper)
+      : null;
+
+  const toScreenRect = (b: { x: number; y: number; width: number; height: number }) => {
+    const tl = worldToScreen({ x: b.x, y: b.y }, camera, viewport);
+    return {
+      x: tl.x,
+      y: tl.y,
+      w: b.width * camera.zoom,
+      h: b.height * camera.zoom,
+    };
+  };
+
+  for (const page of pages) {
+    const { sheet, content } = page;
+    // Viewport cull offscreen pages
+    if (
+      sheet.x + sheet.width < worldBounds.x - 40 ||
+      sheet.x > worldBounds.x + worldBounds.width + 40 ||
+      sheet.y + sheet.height < worldBounds.y - 40 ||
+      sheet.y > worldBounds.y + worldBounds.height + 40
+    ) {
+      continue;
+    }
+
+    const sRect = toScreenRect(sheet);
+    const cRect = toScreenRect(content);
+
+    // Subtle elevation shadow + crisp outer border
+    ctx.save();
+    ctx.shadowColor = darkPaper ? 'rgba(0, 0, 0, 0.45)' : 'rgba(15, 23, 42, 0.14)';
+    ctx.shadowBlur = Math.max(4, Math.min(20, 14 * camera.zoom));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(1, Math.min(6, 3 * camera.zoom));
+    ctx.fillStyle = background.backgroundColor || '#FAF9F7';
+    ctx.fillRect(sRect.x, sRect.y, sRect.w, sRect.h);
+    ctx.restore();
+
+    // Clip everything inside the physical sheet
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(sRect.x, sRect.y, sRect.w, sRect.h);
+    ctx.clip();
+
+    // Paper surface fill
+    ctx.fillStyle = background.backgroundColor || '#FAF9F7';
+    ctx.fillRect(sRect.x, sRect.y, sRect.w, sRect.h);
+
+    // Optional grain texture clipped to paper
+    if (texturePattern) {
+      ctx.fillStyle = texturePattern;
+      ctx.fillRect(sRect.x, sRect.y, sRect.w, sRect.h);
+    }
+
+    // Optional background image clipped to sheet
+    if (background.type === 'image' || background.backgroundImageAssetId) {
+      drawPaperBackgroundImage(ctx, background, sRect, options);
+    }
+
+    // Pattern / ruling inside sheet / margins
+    if (background.gridVisible && background.type !== 'blank' && background.type !== 'image') {
+      if (isRuled) {
+        const lineSpacing =
+          background.type === 'narrow-ruled'
+            ? Math.max(8, baseSpacing * 0.72)
+            : baseSpacing;
+        const { minorSpacing, minorFade } = resolveAdaptiveSpacing(
+          lineSpacing,
+          camera.zoom,
+          majorInterval,
+        );
+        ctx.save();
+        ctx.lineWidth = Math.max(
+          0.5,
+          background.type === 'narrow-ruled' ? thickness * 0.9 : thickness,
+        );
+        const startY = content.y + minorSpacing;
+        const endY = content.y + content.height + 0.5;
+        let idx = 1;
+        for (let wy = startY; wy <= endY && idx <= 2000; wy += minorSpacing, idx++) {
+          const sy = Math.round(worldToScreen({ x: 0, y: wy }, camera, viewport).y) + 0.5;
+          const isMajor = majorInterval > 1 && idx % majorInterval === 0;
+          ctx.strokeStyle = isMajor ? majorColor : minorColor;
+          ctx.globalAlpha = isMajor ? baseMajorOpacity : baseOpacity * minorFade;
+          ctx.beginPath();
+          ctx.moveTo(sRect.x, sy);
+          ctx.lineTo(sRect.x + sRect.w, sy);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else {
+        // Non-ruled patterns clip to content area when marginGuides are shown,
+        // otherwise full sheet, anchored at content origin so lines match margins.
+        const patternClip = background.marginGuides ? cRect : sRect;
+        const patternBounds = background.marginGuides ? content : sheet;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(patternClip.x, patternClip.y, patternClip.w, patternClip.h);
+        ctx.clip();
+        drawPaperAnchoredPattern(
+          ctx,
+          background,
+          patternBounds,
+          patternClip,
+          camera,
+          viewport,
+          baseSpacing,
+          majorInterval,
+          minorColor,
+          majorColor,
+          baseOpacity,
+          baseMajorOpacity,
+          thickness,
+        );
+        ctx.restore();
+      }
+    }
+
+    // Fixed margin guides
+    if (background.marginGuides) {
+      drawPaperMarginGuides(ctx, background, page, sRect, cRect);
+    }
+
+    ctx.restore();
+
+    // Crisp hairline sheet border
+    ctx.save();
+    ctx.strokeStyle = darkPaper ? 'rgba(148, 163, 184, 0.28)' : 'rgba(15, 23, 42, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(sRect.x + 0.5, sRect.y + 0.5, Math.max(0, sRect.w - 1), Math.max(0, sRect.h - 1));
+    ctx.restore();
+
+    // Subtle desk page label below bottom edge
+    if (camera.zoom >= 0.28) {
+      const label = totalPages > 1 ? `Page ${page.pageIndex + 1} of ${totalPages}` : 'Page 1';
+      ctx.save();
+      ctx.font = '500 11px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = darkPaper ? 'rgba(148, 163, 184, 0.65)' : 'rgba(71, 85, 105, 0.72)';
+      ctx.fillText(label, sRect.x + sRect.w * 0.5, sRect.y + sRect.h + 8);
+      ctx.restore();
+    }
+  }
+}
+
+function drawPaperBackgroundImage(
+  ctx: CanvasRenderingContext2D,
+  background: BoardBackground,
+  sheetRect: { x: number; y: number; w: number; h: number },
+  options?: BackgroundRenderOptions,
+): void {
+  const assetId = background.backgroundImageAssetId;
+  if (!assetId || !options?.resolveImage) return;
+  const img = options.resolveImage(assetId);
+  if (!img) return;
+  const imgW = 'naturalWidth' in img && img.naturalWidth > 0 ? img.naturalWidth : img.width;
+  const imgH = 'naturalHeight' in img && img.naturalHeight > 0 ? img.naturalHeight : img.height;
+  if (imgW <= 0 || imgH <= 0) return;
+
+  const mode = background.backgroundImageMode ?? 'contain';
+  const opacity = clamp(background.backgroundImageOpacity ?? 1, 0, 1);
+
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  if (mode === 'tile') {
+    const pattern = ctx.createPattern(img, 'repeat');
+    if (pattern) {
+      ctx.fillStyle = pattern;
+      ctx.fillRect(sheetRect.x, sheetRect.y, sheetRect.w, sheetRect.h);
+    }
+  } else if (mode === 'center') {
+    ctx.drawImage(
+      img,
+      sheetRect.x + (sheetRect.w - imgW) * 0.5,
+      sheetRect.y + (sheetRect.h - imgH) * 0.5,
+      imgW,
+      imgH,
+    );
+  } else {
+    const scaleX = sheetRect.w / imgW;
+    const scaleY = sheetRect.h / imgH;
+    const scale = mode === 'cover' ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
+    const drawW = imgW * scale;
+    const drawH = imgH * scale;
+    ctx.drawImage(
+      img,
+      sheetRect.x + (sheetRect.w - drawW) * 0.5,
+      sheetRect.y + (sheetRect.h - drawH) * 0.5,
+      drawW,
+      drawH,
+    );
+  }
+  ctx.restore();
+}
+
+function drawPaperAnchoredPattern(
+  ctx: CanvasRenderingContext2D,
+  background: BoardBackground,
+  area: { x: number; y: number; width: number; height: number },
+  areaScreen: { x: number; y: number; w: number; h: number },
+  camera: Camera,
+  viewport: ViewportSize,
+  baseSpacing: number,
+  majorInterval: number,
+  minorColor: string,
+  majorColor: string,
+  baseOpacity: number,
+  baseMajorOpacity: number,
+  thickness: number,
+): void {
+  const effectiveMajor =
+    background.type === 'engineering' || background.type === 'blueprint'
+      ? majorInterval > 1
+        ? majorInterval
+        : 5
+      : majorInterval;
+  const { minorSpacing, minorFade } = resolveAdaptiveSpacing(
+    baseSpacing,
+    camera.zoom,
+    effectiveMajor,
+  );
+
+  if (background.type === 'graph' || background.type === 'engineering' || background.type === 'blueprint') {
+    const maxCols = Math.ceil(area.width / minorSpacing) + 1;
+    const maxRows = Math.ceil(area.height / minorSpacing) + 1;
+    if (maxCols > 1500 || maxRows > 1500) return;
+
+    const majorXs: number[] = [];
+    const majorYs: number[] = [];
+    ctx.save();
+    ctx.strokeStyle = minorColor;
+    ctx.globalAlpha = baseOpacity * minorFade;
+    ctx.lineWidth = Math.max(0.5, thickness);
+    ctx.beginPath();
+
+    for (let ix = 0; ix <= maxCols; ix++) {
+      const wx = area.x + ix * minorSpacing;
+      if (wx > area.x + area.width + 0.5) break;
+      const sx = Math.round(worldToScreen({ x: wx, y: 0 }, camera, viewport).x) + 0.5;
+      if (effectiveMajor > 1 && ix % effectiveMajor === 0) {
+        majorXs.push(sx);
+      } else {
+        ctx.moveTo(sx, areaScreen.y);
+        ctx.lineTo(sx, areaScreen.y + areaScreen.h);
+      }
+    }
+    for (let iy = 0; iy <= maxRows; iy++) {
+      const wy = area.y + iy * minorSpacing;
+      if (wy > area.y + area.height + 0.5) break;
+      const sy = Math.round(worldToScreen({ x: 0, y: wy }, camera, viewport).y) + 0.5;
+      if (effectiveMajor > 1 && iy % effectiveMajor === 0) {
+        majorYs.push(sy);
+      } else {
+        ctx.moveTo(areaScreen.x, sy);
+        ctx.lineTo(areaScreen.x + areaScreen.w, sy);
+      }
+    }
+    ctx.stroke();
+
+    if (majorXs.length > 0 || majorYs.length > 0) {
+      ctx.strokeStyle = majorColor;
+      ctx.globalAlpha = baseMajorOpacity;
+      ctx.lineWidth = Math.max(0.85, thickness * 1.45);
+      ctx.beginPath();
+      for (const sx of majorXs) {
+        ctx.moveTo(sx, areaScreen.y);
+        ctx.lineTo(sx, areaScreen.y + areaScreen.h);
+      }
+      for (const sy of majorYs) {
+        ctx.moveTo(areaScreen.x, sy);
+        ctx.lineTo(areaScreen.x + areaScreen.w, sy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (background.type === 'dotted') {
+    const cols = Math.floor(area.width / minorSpacing);
+    const rows = Math.floor(area.height / minorSpacing);
+    if ((cols + 1) * (rows + 1) > 40000) return;
+    const baseR = clamp(thickness * Math.sqrt(Math.min(2.2, Math.max(0.45, camera.zoom))), 0.8, 3.2);
+    const majorR = Math.min(4.2, baseR * 1.45);
+    const majorPoints: Array<[number, number]> = [];
+    ctx.save();
+    ctx.fillStyle = minorColor;
+    ctx.globalAlpha = baseOpacity * minorFade;
+    ctx.beginPath();
+    for (let ix = 0; ix <= cols; ix++) {
+      const sx = worldToScreen({ x: area.x + ix * minorSpacing, y: 0 }, camera, viewport).x;
+      const isMajorX = effectiveMajor > 1 && ix % effectiveMajor === 0;
+      for (let iy = 0; iy <= rows; iy++) {
+        const sy = worldToScreen({ x: 0, y: area.y + iy * minorSpacing }, camera, viewport).y;
+        if (isMajorX && iy % effectiveMajor === 0) {
+          majorPoints.push([sx, sy]);
+        } else {
+          ctx.moveTo(sx + baseR, sy);
+          ctx.arc(sx, sy, baseR, 0, Math.PI * 2);
+        }
+      }
+    }
+    ctx.fill();
+    if (majorPoints.length > 0) {
+      ctx.fillStyle = majorColor;
+      ctx.globalAlpha = baseMajorOpacity;
+      ctx.beginPath();
+      for (const [sx, sy] of majorPoints) {
+        ctx.moveTo(sx + majorR, sy);
+        ctx.arc(sx, sy, majorR, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (background.type === 'isometric') {
+    drawIsometricGrid(ctx, area, camera, viewport, minorSpacing, minorColor, baseOpacity * minorFade, thickness);
+    return;
+  }
+
+  if (background.type === 'hexagonal') {
+    drawHexagonalGrid(ctx, area, camera, viewport, minorSpacing, minorColor, baseOpacity * minorFade, thickness);
+  }
+}
+
+function drawPaperMarginGuides(
+  ctx: CanvasRenderingContext2D,
+  background: BoardBackground,
+  _page: PaperPageRect,
+  sRect: { x: number; y: number; w: number; h: number },
+  cRect: { x: number; y: number; w: number; h: number },
+): void {
+  const marginColor = background.marginColor || '#D47B7B';
+  const isRuled = background.type === 'ruled' || background.type === 'narrow-ruled';
+
+  ctx.save();
+  if (isRuled) {
+    // Classic vertical left notebook margin rule spanning full sheet height
+    const leftX = Math.round(cRect.x) + 0.5;
+    ctx.strokeStyle = marginColor;
+    ctx.globalAlpha = 0.58;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(leftX, sRect.y);
+    ctx.lineTo(leftX, sRect.y + sRect.h);
+    ctx.stroke();
+
+    // Subtle double-rule accent
+    ctx.globalAlpha = 0.25;
+    ctx.beginPath();
+    ctx.moveTo(leftX + 3, sRect.y);
+    ctx.lineTo(leftX + 3, sRect.y + sRect.h);
+    ctx.stroke();
+
+    // Top header rule across full sheet width
+    const topY = Math.round(cRect.y) + 0.5;
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(sRect.x, topY);
+    ctx.lineTo(sRect.x + sRect.w, topY);
+    ctx.stroke();
+
+    // Subtle dashed right and bottom margin guides
+    ctx.globalAlpha = 0.22;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    const rightX = Math.round(cRect.x + cRect.w) + 0.5;
+    const bottomY = Math.round(cRect.y + cRect.h) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(rightX, sRect.y);
+    ctx.lineTo(rightX, sRect.y + sRect.h);
+    ctx.moveTo(sRect.x, bottomY);
+    ctx.lineTo(sRect.x + sRect.w, bottomY);
+    ctx.stroke();
+  } else {
+    const isDraftingFrame =
+      background.type === 'engineering' || background.type === 'blueprint';
+    ctx.strokeStyle = marginColor;
+    ctx.globalAlpha = isDraftingFrame ? 0.52 : 0.34;
+    ctx.lineWidth = isDraftingFrame ? 1.15 : 1;
+    if (!isDraftingFrame) {
+      ctx.setLineDash([5, 4]);
+    }
+    ctx.strokeRect(
+      Math.round(cRect.x) + 0.5,
+      Math.round(cRect.y) + 0.5,
+      Math.max(0, Math.round(cRect.w)),
+      Math.max(0, Math.round(cRect.h)),
+    );
+  }
+  ctx.restore();
+}
+
 /**
  * Renders a complete `BoardBackground` onto `ctx` within `(0, 0, viewport.width, viewport.height)`.
  */
@@ -514,6 +949,13 @@ export function renderBackgroundToCanvas(
   ctx.beginPath();
   ctx.rect(0, 0, viewport.width, viewport.height);
   ctx.clip();
+
+  const paper = getEffectivePaperLayout(background);
+  if (paper) {
+    drawPaperSurfaceToCanvas(ctx, background, paper, camera, viewport, options);
+    ctx.restore();
+    return;
+  }
 
   // 1. Base surface fill
   ctx.fillStyle = background.backgroundColor || '#FAF9F7';

@@ -9,6 +9,7 @@ import {
   type CanvasController,
 } from '../../src/engine';
 import {
+  DEFAULT_APP_SETTINGS,
   DEFAULT_PEN_SETTINGS,
   DEFAULT_TOOL_STATE,
   INK_TOOLS,
@@ -341,5 +342,177 @@ describe('CanvasViewport Cursor Integration', () => {
     expect(hlParsed.hotspotX).toBe(9);
     expect(hlParsed.hotspotY).toBe(9);
     expect(hlParsed.circles[1].r).toBeGreaterThan(initialParsed.circles[1].r);
+  });
+
+  it('prevents hand/grabbing cursor flash on pen lift, hover proximity exit, and touch-forced pan', () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    const doc = createEmptyBoardDocument({
+      id: 'pen-lift-board',
+      title: 'Pen Lift Cursor Test',
+      presetId: 'whiteboard',
+    });
+
+    const controllerRef = React.createRef<CanvasController>();
+    const stylusOnlySettings = {
+      canvasDefaults: {
+        ...DEFAULT_APP_SETTINGS.canvasDefaults,
+        palmRejection: true,
+        stylusOnlyDrawing: true,
+      },
+      pressureSensitivity: DEFAULT_APP_SETTINGS.pressureSensitivity,
+      zoomBehavior: DEFAULT_APP_SETTINGS.zoomBehavior,
+    };
+
+    const dispatchPointer = (
+      el: HTMLElement,
+      type: string,
+      init: { pointerId: number; pointerType: string; clientX: number; clientY: number; button?: number; pressure?: number },
+    ) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperties(ev, {
+        pointerId: { value: init.pointerId },
+        pointerType: { value: init.pointerType },
+        clientX: { value: init.clientX },
+        clientY: { value: init.clientY },
+        button: { value: init.button ?? 0 },
+        buttons: { value: type === 'pointerup' || type === 'pointercancel' ? 0 : 1 },
+        pressure: { value: init.pressure ?? 0.5 },
+        tiltX: { value: 0 },
+        tiltY: { value: 0 },
+        twist: { value: 0 },
+      });
+      act(() => {
+        el.dispatchEvent(ev);
+      });
+    };
+
+    act(() => {
+      root!.render(
+        React.createElement(CanvasViewport, {
+          ref: controllerRef,
+          document: doc,
+          toolState: DEFAULT_TOOL_STATE,
+          settings: stylusOnlySettings,
+        }),
+      );
+    });
+
+    const viewport = host.querySelector('[data-tessera-viewport="true"]') as HTMLElement;
+    expect(viewport.style.cursor).toContain('data:image/svg+xml');
+
+    // 1. Pen hover move + pointerleave refreshes palm rejection so a subsequent palm touch never flashes grabbing
+    dispatchPointer(viewport, 'pointermove', {
+      pointerId: 10,
+      pointerType: 'pen',
+      clientX: 200,
+      clientY: 200,
+      pressure: 0,
+    });
+    dispatchPointer(viewport, 'pointerleave', {
+      pointerId: 10,
+      pointerType: 'pen',
+      clientX: 200,
+      clientY: 200,
+      pressure: 0,
+    });
+    dispatchPointer(viewport, 'pointerdown', {
+      pointerId: 20,
+      pointerType: 'touch',
+      clientX: 210,
+      clientY: 210,
+    });
+    expect(viewport.style.cursor).toContain('data:image/svg+xml');
+    expect(viewport.style.cursor).not.toBe('grabbing');
+    expect(viewport.style.cursor).not.toBe('grab');
+    dispatchPointer(viewport, 'pointerup', {
+      pointerId: 20,
+      pointerType: 'touch',
+      clientX: 210,
+      clientY: 210,
+    });
+
+    // 2. Even with palm rejection OFF, touch-forced pan on an ink tool pans without flashing grabbing cursor
+    act(() => {
+      root!.render(
+        React.createElement(CanvasViewport, {
+          ref: controllerRef,
+          document: doc,
+          toolState: DEFAULT_TOOL_STATE,
+          settings: {
+            ...stylusOnlySettings,
+            canvasDefaults: {
+              ...stylusOnlySettings.canvasDefaults,
+              palmRejection: false,
+              stylusOnlyDrawing: true,
+            },
+          },
+        }),
+      );
+    });
+    const camBefore = controllerRef.current!.getCamera();
+    dispatchPointer(viewport, 'pointerdown', {
+      pointerId: 30,
+      pointerType: 'touch',
+      clientX: 300,
+      clientY: 300,
+    });
+    dispatchPointer(viewport, 'pointermove', {
+      pointerId: 30,
+      pointerType: 'touch',
+      clientX: 250,
+      clientY: 260,
+    });
+    expect(viewport.style.cursor).toContain('data:image/svg+xml');
+    expect(viewport.style.cursor).not.toBe('grabbing');
+    const camAfter = controllerRef.current!.getCamera();
+    expect(camAfter.x).toBeGreaterThan(camBefore.x);
+    expect(camAfter.y).toBeGreaterThan(camBefore.y);
+
+    // 3. Pen interrupting active touch pan restores hollow-circle cursor cleanly
+    dispatchPointer(viewport, 'pointerdown', {
+      pointerId: 40,
+      pointerType: 'pen',
+      clientX: 240,
+      clientY: 240,
+      pressure: 0.6,
+    });
+    expect(viewport.style.cursor).toContain('data:image/svg+xml');
+    dispatchPointer(viewport, 'pointerup', {
+      pointerId: 40,
+      pointerType: 'pen',
+      clientX: 240,
+      clientY: 240,
+      pressure: 0,
+    });
+
+    // 4. Mouse middle-click pan & Space key still use grab/grabbing, and window blur clears Space
+    dispatchPointer(viewport, 'pointerdown', {
+      pointerId: 50,
+      pointerType: 'mouse',
+      clientX: 150,
+      clientY: 150,
+      button: 1,
+    });
+    expect(viewport.style.cursor).toBe('grabbing');
+    dispatchPointer(viewport, 'pointerup', {
+      pointerId: 50,
+      pointerType: 'mouse',
+      clientX: 150,
+      clientY: 150,
+      button: 1,
+    });
+    expect(viewport.style.cursor).toContain('data:image/svg+xml');
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' }));
+    });
+    expect(viewport.style.cursor).toBe('grab');
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(viewport.style.cursor).toContain('data:image/svg+xml');
   });
 });
