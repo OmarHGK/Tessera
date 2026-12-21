@@ -1,6 +1,7 @@
 import {
   Archive,
   BookPlus,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -11,6 +12,7 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
+  LayoutTemplate,
   MoreHorizontal,
   Palette,
   Plus,
@@ -23,7 +25,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLibraryStore } from '../../store/libraryStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import {
+  BUILT_IN_BACKGROUND_PRESETS,
+  type BackgroundPreset,
+  type BoardBackground,
+} from '../../types/document';
 import type { BoardMeta, Notebook, NotebookIcon, Section } from '../../types/library';
+import {
+  areBoardBackgroundsEqual,
+  describeBoardBackground,
+  resolveNotebookDefaultBackground,
+} from '../../utils/documentFactory';
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu';
 import {
   NOTEBOOK_ACCENT_COLORS,
@@ -31,6 +43,7 @@ import {
   NotebookIconGlyph,
 } from '../common/NotebookIconGlyph';
 import { IconButton, Kbd } from '../common/UiPrimitives';
+import { PresetThumbnail } from '../inspector/SurfaceInspector';
 
 interface DragPayload {
   kind: 'board' | 'section';
@@ -98,6 +111,9 @@ export function Sidebar({
   const addToast = useWorkspaceStore((s) => s.addToast);
 
   const defaultBackground = useSettingsStore((s) => s.settings.defaultBackground);
+  const customBackgroundPresets = useSettingsStore(
+    (s) => s.settings.customBackgroundPresets,
+  );
 
   // Inline editing state (scoped for boards so Recent/Favorites/Tree never mount duplicate autoFocus inputs)
   const [renaming, setRenaming] = useState<{
@@ -114,9 +130,18 @@ export function Sidebar({
     items: ContextMenuItem[];
   } | null>(null);
 
-  // Notebook appearance customization popover
+  // Create notebook modal state (lets user pick name, icon, accent color, and default board template)
+  const [creatingNotebook, setCreatingNotebook] = useState(false);
+
+  // Notebook appearance & default template customization modal
   const [customizingNotebook, setCustomizingNotebook] =
     useState<Notebook | null>(null);
+
+  // Create board with explicit template override modal
+  const [creatingBoardWithTemplate, setCreatingBoardWithTemplate] = useState<{
+    notebook: Notebook;
+    sectionId: string | null;
+  } | null>(null);
 
   // Move board dialog state
   const [movingBoard, setMovingBoard] = useState<BoardMeta | null>(null);
@@ -169,16 +194,8 @@ export function Sidebar({
 
   if (!sidebarOpen) return null;
 
-  const handleCreateNotebook = async () => {
-    const count = tree.notebooks.length + 1;
-    const color =
-      NOTEBOOK_ACCENT_COLORS[(count - 1) % NOTEBOOK_ACCENT_COLORS.length];
-    const nb = await createNotebook({
-      name: `Notebook ${count}`,
-      icon: 'book',
-      accentColor: color,
-    });
-    setRenaming({ kind: 'notebook', id: nb.id, value: nb.name });
+  const handleCreateNotebook = () => {
+    setCreatingNotebook(true);
   };
 
   const handleCreateSection = async (notebookId: string) => {
@@ -195,6 +212,7 @@ export function Sidebar({
     notebookId?: string,
     sectionId: string | null = null,
     initialTitle?: string,
+    overrideBackground?: BoardBackground,
   ) => {
     let targetNbId = notebookId ?? activeNotebookId ?? tree.notebooks[0]?.notebook.id;
     if (!targetNbId) {
@@ -202,6 +220,7 @@ export function Sidebar({
         name: 'Workspace',
         icon: 'compass',
         accentColor: '#2563EB',
+        defaultBackground: { ...defaultBackground },
       });
       targetNbId = nb.id;
     }
@@ -211,7 +230,7 @@ export function Sidebar({
       notebookId: targetNbId,
       sectionId,
       title,
-      background: { ...defaultBackground },
+      ...(overrideBackground ? { background: { ...overrideBackground } } : {}),
     });
     await openBoard(meta.id);
     if (!initialTitle) {
@@ -474,6 +493,13 @@ export function Sidebar({
           onSelect: () => void handleCreateBoard(nb.id, null),
         },
         {
+          id: 'new-board-template',
+          label: 'New Board with Template…',
+          icon: <LayoutTemplate size={13} />,
+          onSelect: () =>
+            setCreatingBoardWithTemplate({ notebook: nb, sectionId: null }),
+        },
+        {
           id: 'new-section',
           label: 'New Section',
           icon: <FolderPlus size={13} />,
@@ -482,7 +508,7 @@ export function Sidebar({
         { id: 'div-1', divider: true },
         {
           id: 'customize',
-          label: 'Customize Icon & Color',
+          label: 'Customize & Default Template…',
           icon: <Palette size={13} />,
           onSelect: () => setCustomizingNotebook(nb),
         },
@@ -523,6 +549,9 @@ export function Sidebar({
   ) => {
     e.preventDefault();
     e.stopPropagation();
+    const parentNb = tree.notebooks.find(
+      (n) => n.notebook.id === sec.notebookId,
+    )?.notebook;
     setContextMenu({
       x: e.clientX,
       y: e.clientY,
@@ -533,6 +562,20 @@ export function Sidebar({
           icon: <FilePlus2 size={13} />,
           onSelect: () => void handleCreateBoard(sec.notebookId, sec.id),
         },
+        ...(parentNb
+          ? [
+              {
+                id: 'new-board-template',
+                label: 'New Board with Template…',
+                icon: <LayoutTemplate size={13} />,
+                onSelect: () =>
+                  setCreatingBoardWithTemplate({
+                    notebook: parentNb,
+                    sectionId: sec.id,
+                  }),
+              },
+            ]
+          : []),
         {
           id: 'rename',
           label: 'Rename Section',
@@ -1069,6 +1112,14 @@ export function Sidebar({
                     const isNbDrop = dropTargetKey === nbDropKey;
                     const isEmpty =
                       directBoards.length === 0 && sections.length === 0;
+                    const nbDefaultBg = resolveNotebookDefaultBackground(
+                      notebook,
+                      defaultBackground,
+                    );
+                    const nbDefaultLabel = describeBoardBackground(
+                      nbDefaultBg,
+                      customBackgroundPresets,
+                    );
 
                     return (
                       <div key={notebook.id} className="space-y-0.5">
@@ -1174,6 +1225,7 @@ export function Sidebar({
                                     value: notebook.name,
                                   });
                                 }}
+                                title={`${notebook.name} — Default template: ${nbDefaultLabel}`}
                                 className="truncate text-[12.5px] font-medium text-[var(--text-primary)]"
                               >
                                 {notebook.name}
@@ -1181,7 +1233,13 @@ export function Sidebar({
                             </button>
                           )}
 
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-black/20 dark:border-white/25 group-hover:hidden"
+                            style={{ backgroundColor: nbDefaultBg.backgroundColor }}
+                            title={`Default template: ${nbDefaultLabel}`}
+                          />
+
+                          <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex focus-within:flex">
                             <button
                               type="button"
                               title="New direct board"
@@ -1486,14 +1544,81 @@ export function Sidebar({
         />
       )}
 
-      {/* Customize Notebook Icon & Color Dialog */}
+      {/* Create Notebook Modal */}
+      {creatingNotebook && (
+        <NotebookCreateModal
+          defaultName={`Notebook ${tree.notebooks.length + 1}`}
+          defaultColor={
+            NOTEBOOK_ACCENT_COLORS[
+              tree.notebooks.length % NOTEBOOK_ACCENT_COLORS.length
+            ]
+          }
+          appDefaultBackground={defaultBackground}
+          customPresets={customBackgroundPresets}
+          onClose={() => setCreatingNotebook(false)}
+          onCreate={async (name, icon, accentColor, chosenDefaultBackground) => {
+            const nb = await createNotebook({
+              name,
+              icon,
+              accentColor,
+              defaultBackground: chosenDefaultBackground,
+            });
+            setCreatingNotebook(false);
+            addToast({
+              kind: 'success',
+              title: `Created notebook "${nb.name}"`,
+              description: `Default template: ${describeBoardBackground(chosenDefaultBackground, customBackgroundPresets)}`,
+              durationMs: 2500,
+            });
+          }}
+        />
+      )}
+
+      {/* Customize Notebook Icon, Color & Default Board Template Dialog */}
       {customizingNotebook && (
         <NotebookCustomizeModal
           notebook={customizingNotebook}
+          appDefaultBackground={defaultBackground}
+          customPresets={customBackgroundPresets}
           onClose={() => setCustomizingNotebook(null)}
-          onSave={async (icon, accentColor) => {
-            await updateNotebook(customizingNotebook.id, { icon, accentColor });
+          onSave={async (icon, accentColor, chosenDefaultBackground) => {
+            await updateNotebook(customizingNotebook.id, {
+              icon,
+              accentColor,
+              defaultBackground: chosenDefaultBackground,
+            });
             setCustomizingNotebook(null);
+            addToast({
+              kind: 'success',
+              title: `Updated "${customizingNotebook.name}"`,
+              description: `Default template: ${describeBoardBackground(chosenDefaultBackground, customBackgroundPresets)}`,
+              durationMs: 2500,
+            });
+          }}
+        />
+      )}
+
+      {/* New Board with Template Override Dialog */}
+      {creatingBoardWithTemplate && (
+        <NewBoardWithTemplateModal
+          notebook={creatingBoardWithTemplate.notebook}
+          appDefaultBackground={defaultBackground}
+          customPresets={customBackgroundPresets}
+          onClose={() => setCreatingBoardWithTemplate(null)}
+          onCreate={async (title, chosenBackground, updateNbDefault) => {
+            const { notebook, sectionId } = creatingBoardWithTemplate;
+            if (updateNbDefault) {
+              await updateNotebook(notebook.id, {
+                defaultBackground: chosenBackground,
+              });
+            }
+            setCreatingBoardWithTemplate(null);
+            await handleCreateBoard(
+              notebook.id,
+              sectionId,
+              title,
+              chosenBackground,
+            );
           }}
         />
       )}
@@ -1522,17 +1647,151 @@ export function Sidebar({
   );
 }
 
-function NotebookCustomizeModal({
-  notebook,
-  onClose,
-  onSave,
+function TemplatePickerGrid({
+  selectedBackground,
+  customPresets,
+  notebookDefaultBackground,
+  onSelect,
 }: {
-  notebook: Notebook;
-  onClose: () => void;
-  onSave: (icon: NotebookIcon, accentColor: string) => Promise<void>;
+  selectedBackground: BoardBackground;
+  customPresets: readonly BackgroundPreset[];
+  notebookDefaultBackground?: BoardBackground;
+  onSelect: (bg: BoardBackground) => void;
 }) {
-  const [icon, setIcon] = useState<NotebookIcon>(notebook.icon);
-  const [color, setColor] = useState<string>(notebook.accentColor);
+  const allPresets = [...BUILT_IN_BACKGROUND_PRESETS, ...customPresets];
+  const matchesAnyPreset = allPresets.some((p) =>
+    areBoardBackgroundsEqual(selectedBackground, p.background),
+  );
+  const notebookDefaultMatchesAnyPreset = notebookDefaultBackground
+    ? allPresets.some((p) =>
+        areBoardBackgroundsEqual(notebookDefaultBackground, p.background),
+      )
+    : true;
+
+  return (
+    <div className="grid max-h-[210px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
+      {notebookDefaultBackground && !notebookDefaultMatchesAnyPreset && (
+        <button
+          type="button"
+          onClick={() => onSelect({ ...notebookDefaultBackground })}
+          className={`rounded-[7px] border p-1.5 text-left transition-colors ${
+            areBoardBackgroundsEqual(selectedBackground, notebookDefaultBackground)
+              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+              : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]'
+          }`}
+        >
+          <div className="relative">
+            <PresetThumbnail bg={notebookDefaultBackground} />
+            <span className="pointer-events-none absolute top-1 left-1 rounded-[3px] bg-[var(--surface-elevated)]/90 px-1 py-[1px] text-[9px] font-semibold text-[var(--accent-primary)]">
+              Notebook Default
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-1">
+            <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+              {describeBoardBackground(notebookDefaultBackground, customPresets)}
+            </span>
+            {areBoardBackgroundsEqual(
+              selectedBackground,
+              notebookDefaultBackground,
+            ) && (
+              <Check size={11} className="shrink-0 text-[var(--accent-primary)]" />
+            )}
+          </div>
+        </button>
+      )}
+      {!matchesAnyPreset &&
+        (!notebookDefaultBackground ||
+          !areBoardBackgroundsEqual(
+            selectedBackground,
+            notebookDefaultBackground,
+          )) && (
+          <button
+            type="button"
+            onClick={() => onSelect({ ...selectedBackground })}
+            className="rounded-[7px] border border-[var(--accent-primary)] bg-[var(--accent-soft)] p-1.5 text-left transition-colors"
+          >
+            <PresetThumbnail bg={selectedBackground} />
+            <div className="mt-1 flex items-center justify-between gap-1">
+              <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                {describeBoardBackground(selectedBackground, customPresets)}
+              </span>
+              <Check size={11} className="shrink-0 text-[var(--accent-primary)]" />
+            </div>
+          </button>
+        )}
+      {allPresets.map((preset) => {
+        const isSelected = areBoardBackgroundsEqual(
+          selectedBackground,
+          preset.background,
+        );
+        const isNbDefault =
+          Boolean(notebookDefaultBackground) &&
+          areBoardBackgroundsEqual(preset.background, notebookDefaultBackground);
+        return (
+          <button
+            key={preset.id}
+            type="button"
+            title={preset.description}
+            onClick={() => onSelect({ ...preset.background, presetId: preset.id })}
+            className={`rounded-[7px] border p-1.5 text-left transition-colors ${
+              isSelected
+                ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+                : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            <div className="relative">
+              <PresetThumbnail bg={preset.background} />
+              {isNbDefault && (
+                <span className="pointer-events-none absolute top-1 left-1 rounded-[3px] bg-[var(--surface-elevated)]/90 px-1 py-[1px] text-[9px] font-semibold text-[var(--accent-primary)]">
+                  Default
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex items-center justify-between gap-1">
+              <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                {preset.name}
+              </span>
+              {isSelected && (
+                <Check size={11} className="shrink-0 text-[var(--accent-primary)]" />
+              )}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function NotebookCreateModal({
+  defaultName,
+  defaultColor,
+  appDefaultBackground,
+  customPresets,
+  onClose,
+  onCreate,
+}: {
+  defaultName: string;
+  defaultColor: string;
+  appDefaultBackground: BoardBackground;
+  customPresets: readonly BackgroundPreset[];
+  onClose: () => void;
+  onCreate: (
+    name: string,
+    icon: NotebookIcon,
+    accentColor: string,
+    defaultBackground: BoardBackground,
+  ) => Promise<void>;
+}) {
+  const [name, setName] = useState(defaultName);
+  const [icon, setIcon] = useState<NotebookIcon>('book');
+  const [color, setColor] = useState<string>(defaultColor);
+  const [templateBg, setTemplateBg] = useState<BoardBackground>({
+    ...appDefaultBackground,
+  });
+
+  const handleSubmit = () => {
+    void onCreate(name.trim() || defaultName, icon, color, templateBg);
+  };
 
   return (
     <div
@@ -1540,8 +1799,166 @@ function NotebookCustomizeModal({
       style={{ zIndex: 'var(--z-modal)' }}
       role="dialog"
       aria-modal="true"
+      aria-label="Create Notebook"
     >
-      <div className="w-full max-w-[360px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
+      <div className="w-full max-w-[400px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+          <div className="flex items-center gap-2">
+            <NotebookIconGlyph icon={icon} color={color} size={15} />
+            <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+              New Notebook
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="rounded-[4px] p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="space-y-4 p-4">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+              Notebook Name
+            </span>
+            <input
+              type="text"
+              autoFocus
+              value={name}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleSubmit();
+                if (e.key === 'Escape') onClose();
+              }}
+              aria-label="Notebook name"
+              className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2.5 text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+            />
+          </label>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+                Default Board Template
+              </span>
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                {describeBoardBackground(templateBg, customPresets)}
+              </span>
+            </div>
+            <p className="mb-2 text-[11px] text-[var(--text-tertiary)]">
+              Every new board in this notebook starts with this template unless overridden.
+            </p>
+            <TemplatePickerGrid
+              selectedBackground={templateBg}
+              customPresets={customPresets}
+              onSelect={setTemplateBg}
+            />
+          </div>
+
+          <div>
+            <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+              Icon &amp; Accent Color
+            </div>
+            <div className="mb-2.5 grid grid-cols-7 gap-1.5">
+              {NOTEBOOK_ICON_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.label}
+                  onClick={() => setIcon(opt.id)}
+                  className={`flex h-8 items-center justify-center rounded-[6px] border transition-colors ${
+                    icon === opt.id
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  <NotebookIconGlyph
+                    icon={opt.id}
+                    color={icon === opt.id ? color : undefined}
+                    size={14}
+                  />
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {NOTEBOOK_ACCENT_COLORS.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => setColor(hex)}
+                  className={`h-5 w-5 rounded-full border transition-transform hover:scale-105 ${
+                    color.toLowerCase() === hex.toLowerCase()
+                      ? 'border-transparent ring-2 ring-[var(--accent-primary)] ring-offset-2 ring-offset-[var(--surface-elevated)]'
+                      : 'border-black/15'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                  title={hex}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 rounded-b-[var(--radius-lg)] border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSubmit}
+            className="rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
+          >
+            Create Notebook
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NotebookCustomizeModal({
+  notebook,
+  appDefaultBackground,
+  customPresets,
+  onClose,
+  onSave,
+}: {
+  notebook: Notebook;
+  appDefaultBackground: BoardBackground;
+  customPresets: readonly BackgroundPreset[];
+  onClose: () => void;
+  onSave: (
+    icon: NotebookIcon,
+    accentColor: string,
+    defaultBackground: BoardBackground,
+  ) => Promise<void>;
+}) {
+  const [icon, setIcon] = useState<NotebookIcon>(notebook.icon);
+  const [color, setColor] = useState<string>(notebook.accentColor);
+  const initialDefaultBg = resolveNotebookDefaultBackground(
+    notebook,
+    appDefaultBackground,
+  );
+  const [templateBg, setTemplateBg] = useState<BoardBackground>({
+    ...initialDefaultBg,
+  });
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-black/45 p-4"
+      style={{ zIndex: 'var(--z-modal)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Customize ${notebook.name}`}
+    >
+      <div className="w-full max-w-[400px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
           <div className="flex items-center gap-2">
             <NotebookIconGlyph icon={icon} color={color} size={15} />
@@ -1552,6 +1969,7 @@ function NotebookCustomizeModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="rounded-[4px] p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]"
           >
             <X size={14} />
@@ -1559,6 +1977,26 @@ function NotebookCustomizeModal({
         </div>
 
         <div className="space-y-4 p-4">
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+                Default Board Template
+              </span>
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                {describeBoardBackground(templateBg, customPresets)}
+              </span>
+            </div>
+            <p className="mb-2 text-[11px] text-[var(--text-tertiary)]">
+              Applies to newly created boards in this notebook. Existing boards keep their own surface.
+            </p>
+            <TemplatePickerGrid
+              selectedBackground={templateBg}
+              customPresets={customPresets}
+              notebookDefaultBackground={initialDefaultBg}
+              onSelect={setTemplateBg}
+            />
+          </div>
+
           <div>
             <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
               Icon
@@ -1621,7 +2059,7 @@ function NotebookCustomizeModal({
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5 rounded-b-[var(--radius-lg)]">
+        <div className="flex justify-end gap-2 rounded-b-[var(--radius-lg)] border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5">
           <button
             type="button"
             onClick={onClose}
@@ -1631,10 +2069,150 @@ function NotebookCustomizeModal({
           </button>
           <button
             type="button"
-            onClick={() => void onSave(icon, color)}
+            onClick={() => void onSave(icon, color, templateBg)}
             className="rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
           >
             Save
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NewBoardWithTemplateModal({
+  notebook,
+  appDefaultBackground,
+  customPresets,
+  onClose,
+  onCreate,
+}: {
+  notebook: Notebook;
+  appDefaultBackground: BoardBackground;
+  customPresets: readonly BackgroundPreset[];
+  onClose: () => void;
+  onCreate: (
+    title: string,
+    background: BoardBackground,
+    updateNotebookDefault: boolean,
+  ) => Promise<void>;
+}) {
+  const notebookDefaultBg = resolveNotebookDefaultBackground(
+    notebook,
+    appDefaultBackground,
+  );
+  const [title, setTitle] = useState('Untitled Board');
+  const [selectedBg, setSelectedBg] = useState<BoardBackground>({
+    ...notebookDefaultBg,
+  });
+  const [updateNbDefault, setUpdateNbDefault] = useState(false);
+
+  const isOverride = !areBoardBackgroundsEqual(selectedBg, notebookDefaultBg);
+
+  const handleSubmit = () => {
+    void onCreate(
+      title.trim() || 'Untitled Board',
+      selectedBg,
+      isOverride && updateNbDefault,
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-black/45 p-4"
+      style={{ zIndex: 'var(--z-modal)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="New Board with Template"
+    >
+      <div className="w-full max-w-[400px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+          <div className="flex items-center gap-2">
+            <NotebookIconGlyph
+              icon={notebook.icon}
+              color={notebook.accentColor}
+              size={15}
+            />
+            <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+              New Board in "{notebook.name}"
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="rounded-[4px] p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="space-y-4 p-4">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+              Board Title
+            </span>
+            <input
+              type="text"
+              autoFocus
+              value={title}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleSubmit();
+                if (e.key === 'Escape') onClose();
+              }}
+              aria-label="Board title"
+              className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2.5 text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+            />
+          </label>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+                Board Template
+              </span>
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                {describeBoardBackground(selectedBg, customPresets)}
+              </span>
+            </div>
+            <TemplatePickerGrid
+              selectedBackground={selectedBg}
+              customPresets={customPresets}
+              notebookDefaultBackground={notebookDefaultBg}
+              onSelect={setSelectedBg}
+            />
+          </div>
+
+          {isOverride && (
+            <label className="flex cursor-pointer items-center gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-2 text-[11.5px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={updateNbDefault}
+                onChange={(e) => setUpdateNbDefault(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--accent-primary)]"
+              />
+              <span>
+                Also set as default template for "{notebook.name}"
+              </span>
+            </label>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 rounded-b-[var(--radius-lg)] border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSubmit}
+            className="rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
+          >
+            Create Board
           </button>
         </div>
       </div>

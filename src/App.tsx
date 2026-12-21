@@ -290,7 +290,6 @@ export default function App() {
       notebookId: nbId,
       sectionId: null,
       title: 'Untitled Board',
-      background: { ...settings.defaultBackground },
     });
     await openBoard(meta.id);
   };

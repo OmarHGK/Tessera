@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { getTesseraAPI } from '../services/tesseraClient';
+import type { BoardBackground } from '../types/document';
 import type {
   BoardMeta,
   CreateBoardInput,
@@ -48,6 +49,10 @@ export interface LibraryStoreState {
   // Notebook actions
   createNotebook: (input: CreateNotebookInput) => Promise<Notebook>;
   updateNotebook: (id: string, patch: UpdateNotebookInput) => Promise<Notebook>;
+  setNotebookDefaultBackground: (
+    notebookId: string,
+    defaultBackground: BoardBackground | null,
+  ) => Promise<Notebook>;
   deleteNotebook: (id: string) => Promise<void>;
   reorderNotebooks: (orderedIds: string[]) => Promise<void>;
   toggleNotebookCollapsed: (notebookId: string) => void;
@@ -74,6 +79,7 @@ export interface LibraryStoreState {
   toggleRecentsCollapsed: () => void;
 
   // Helpers
+  findNotebook: (notebookId: string) => Notebook | null;
   findBoardMeta: (boardId: string) => BoardMeta | null;
   getBoardBreadcrumb: (
     boardId: string,
@@ -187,6 +193,12 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
     const updated = await api.library.updateNotebook(id, patch);
     await get().loadTree();
     return updated;
+  },
+
+  setNotebookDefaultBackground: async (notebookId, defaultBackground) => {
+    return get().updateNotebook(notebookId, {
+      defaultBackground: defaultBackground ? { ...defaultBackground } : null,
+    });
   },
 
   deleteNotebook: async (id) => {
@@ -368,6 +380,11 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
 
   toggleRecentsCollapsed: () => {
     set((state) => ({ recentsCollapsed: !state.recentsCollapsed }));
+  },
+
+  findNotebook: (notebookId) => {
+    const { tree } = get();
+    return tree.notebooks.find((n) => n.notebook.id === notebookId)?.notebook ?? null;
   },
 
   findBoardMeta: (boardId) => {

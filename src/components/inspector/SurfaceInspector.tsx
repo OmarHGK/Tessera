@@ -1,7 +1,8 @@
-import { Check, ImagePlus, Plus, Trash2 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { BookmarkCheck, Check, ImagePlus, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 import { getTesseraAPI } from '../../services/tesseraClient';
 import { getCanvasController } from '../../store/canvasBridge';
+import { useLibraryStore } from '../../store/libraryStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import {
@@ -11,6 +12,12 @@ import {
   type BackgroundType,
   type BoardBackground,
 } from '../../types/document';
+import {
+  areBoardBackgroundsEqual,
+  describeBoardBackground,
+  resolveNotebookDefaultBackground,
+} from '../../utils/documentFactory';
+import { NotebookIconGlyph } from '../common/NotebookIconGlyph';
 import {
   ColorSwatchPicker,
   SectionHeader,
@@ -53,12 +60,18 @@ const TEXTURE_OPTIONS: readonly { id: BackgroundTexture; label: string }[] = [
   { id: 'blueprint-grain', label: 'Blueprint Grain' },
 ];
 
-function PresetThumbnail({ bg }: { bg: BoardBackground }) {
+export function PresetThumbnail({
+  bg,
+  className = 'h-9 w-full',
+}: {
+  bg: BoardBackground;
+  className?: string;
+}) {
   return (
     <svg
       viewBox="0 0 64 36"
       preserveAspectRatio="none"
-      className="h-9 w-full rounded-[4px] border border-black/15 dark:border-white/15"
+      className={`${className} rounded-[4px] border border-black/15 dark:border-white/15`}
       aria-hidden="true"
     >
       <rect width="64" height="36" fill={bg.backgroundColor} />
@@ -96,6 +109,16 @@ function PresetThumbnail({ bg }: { bg: BoardBackground }) {
           )}
         </g>
       )}
+      {bg.gridVisible && (bg.type === 'isometric' || bg.type === 'hexagonal') && (
+        <g stroke={bg.gridColor} strokeOpacity={Math.max(0.35, bg.gridOpacity)} strokeWidth="0.6">
+          <line x1="0" y1="18" x2="32" y2="0" />
+          <line x1="0" y1="36" x2="64" y2="0" />
+          <line x1="32" y1="36" x2="64" y2="18" />
+          <line x1="0" y1="18" x2="32" y2="36" />
+          <line x1="0" y1="0" x2="64" y2="36" />
+          <line x1="32" y1="0" x2="64" y2="18" />
+        </g>
+      )}
       {bg.marginGuides && (
         <line
           x1="14"
@@ -113,6 +136,7 @@ function PresetThumbnail({ bg }: { bg: BoardBackground }) {
 
 export function SurfaceInspector() {
   const activeDocument = useWorkspaceStore((s) => s.activeDocument);
+  const activeBoardMeta = useWorkspaceStore((s) => s.activeBoardMeta);
   const updateActiveBoardBackground = useWorkspaceStore(
     (s) => s.updateActiveBoardBackground,
   );
@@ -121,6 +145,14 @@ export function SurfaceInspector() {
   );
   const addToast = useWorkspaceStore((s) => s.addToast);
 
+  const tree = useLibraryStore((s) => s.tree);
+  const setNotebookDefaultBackground = useLibraryStore(
+    (s) => s.setNotebookDefaultBackground,
+  );
+
+  const appDefaultBackground = useSettingsStore(
+    (s) => s.settings.defaultBackground,
+  );
   const customPresets = useSettingsStore(
     (s) => s.settings.customBackgroundPresets,
   );
@@ -133,7 +165,31 @@ export function SurfaceInspector() {
 
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
+  const [updatingNotebookDefault, setUpdatingNotebookDefault] = useState(false);
   const bgFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const parentNotebook = useMemo(() => {
+    if (!activeDocument) return null;
+    if (activeBoardMeta?.notebookId) {
+      const byId = tree.notebooks.find(
+        (n) => n.notebook.id === activeBoardMeta.notebookId,
+      );
+      if (byId) return byId.notebook;
+    }
+    for (const group of tree.notebooks) {
+      if (group.directBoards.some((b) => b.id === activeDocument.id)) {
+        return group.notebook;
+      }
+      if (
+        group.sections.some((sec) =>
+          sec.boards.some((b) => b.id === activeDocument.id),
+        )
+      ) {
+        return group.notebook;
+      }
+    }
+    return null;
+  }, [activeDocument, activeBoardMeta?.notebookId, tree.notebooks]);
 
   if (!activeDocument) {
     return (
@@ -144,6 +200,53 @@ export function SurfaceInspector() {
   }
 
   const bg = activeDocument.background;
+  const notebookDefaultBg = resolveNotebookDefaultBackground(
+    parentNotebook,
+    appDefaultBackground,
+  );
+  const matchesNotebookDefault = areBoardBackgroundsEqual(
+    bg,
+    notebookDefaultBg,
+  );
+  const notebookDefaultLabel = describeBoardBackground(
+    notebookDefaultBg,
+    customPresets,
+  );
+  const currentBoardLabel = describeBoardBackground(bg, customPresets);
+
+  const handleSetAsNotebookDefault = async () => {
+    if (!parentNotebook || updatingNotebookDefault) return;
+    setUpdatingNotebookDefault(true);
+    try {
+      await setNotebookDefaultBackground(parentNotebook.id, { ...bg });
+      addToast({
+        kind: 'success',
+        title: `Default template updated for "${parentNotebook.name}"`,
+        description: `New boards in "${parentNotebook.name}" will use ${currentBoardLabel}.`,
+        durationMs: 3000,
+      });
+    } catch (err) {
+      addToast({
+        kind: 'error',
+        title: 'Unable to update notebook default',
+        description: err instanceof Error ? err.message : 'Unknown error',
+      });
+    } finally {
+      setUpdatingNotebookDefault(false);
+    }
+  };
+
+  const handleResetToNotebookDefault = () => {
+    const controller = getCanvasController();
+    if (controller) {
+      controller.updateBackground(
+        { ...notebookDefaultBg },
+        { label: 'Reset to Notebook Default', replace: true },
+      );
+    } else {
+      setActiveBoardBackground({ ...notebookDefaultBg });
+    }
+  };
 
   const commitBackgroundPatch = (patch: Partial<BoardBackground>, label = 'Surface Update') => {
     const controller = getCanvasController();
@@ -220,6 +323,81 @@ export function SurfaceInspector() {
 
   return (
     <div className="space-y-4">
+      {/* Notebook Default Template Status & Controls */}
+      {parentNotebook && (
+        <div
+          aria-label="Notebook default template"
+          className="space-y-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <NotebookIconGlyph
+                icon={parentNotebook.icon}
+                color={parentNotebook.accentColor}
+                size={13}
+                className="shrink-0"
+              />
+              <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                {parentNotebook.name}
+              </span>
+            </div>
+            <span
+              className={`shrink-0 rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium ${
+                matchesNotebookDefault
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                  : 'border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+              }`}
+            >
+              {matchesNotebookDefault ? 'Notebook Default' : 'Board Override'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <PresetThumbnail bg={notebookDefaultBg} className="h-8 w-14 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[10.5px] text-[var(--text-tertiary)]">
+                Default for new boards
+              </div>
+              <div className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                {notebookDefaultLabel}
+              </div>
+            </div>
+          </div>
+
+          {!matchesNotebookDefault ? (
+            <div className="space-y-1.5 pt-0.5">
+              <p className="text-[10.5px] leading-snug text-[var(--text-tertiary)]">
+                This board uses <span className="font-medium text-[var(--text-secondary)]">{currentBoardLabel}</span>. Other boards and new boards in this notebook remain unaffected.
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={updatingNotebookDefault}
+                  onClick={() => void handleSetAsNotebookDefault()}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-[5px] bg-[var(--accent-primary)] px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-60"
+                >
+                  <BookmarkCheck size={12} />
+                  <span>Set as Notebook Default</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetToNotebookDefault}
+                  title={`Reset this board back to ${notebookDefaultLabel}`}
+                  className="inline-flex items-center justify-center gap-1 rounded-[5px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <RotateCcw size={11} />
+                  <span>Reset</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-[10.5px] leading-snug text-[var(--text-tertiary)]">
+              Changes below apply only to this board unless saved as the notebook default.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Independent Surface Note + Presets */}
       <div>
         <SectionHeader
@@ -262,7 +440,12 @@ export function SurfaceInspector() {
 
         <div className="grid grid-cols-2 gap-1.5">
           {allPresets.map((preset) => {
-            const isActive = bg.presetId === preset.id;
+            const isActive =
+              bg.presetId === preset.id ||
+              areBoardBackgroundsEqual(bg, preset.background);
+            const isNotebookDefaultPreset =
+              Boolean(parentNotebook) &&
+              areBoardBackgroundsEqual(preset.background, notebookDefaultBg);
             return (
               <div
                 key={preset.id}
@@ -275,10 +458,21 @@ export function SurfaceInspector() {
                 <button
                   type="button"
                   onClick={() => applyPreset(preset)}
-                  title={preset.description}
+                  title={
+                    isNotebookDefaultPreset
+                      ? `${preset.description} (Notebook default)`
+                      : preset.description
+                  }
                   className="block w-full text-left"
                 >
-                  <PresetThumbnail bg={preset.background} />
+                  <div className="relative">
+                    <PresetThumbnail bg={preset.background} />
+                    {isNotebookDefaultPreset && (
+                      <span className="pointer-events-none absolute top-1 left-1 rounded-[3px] bg-[var(--surface-elevated)]/90 px-1 py-[1px] text-[9px] font-semibold tracking-tight text-[var(--accent-primary)] shadow-2xs">
+                        Default
+                      </span>
+                    )}
+                  </div>
                   <div className="mt-1 flex items-center justify-between gap-1">
                     <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
                       {preset.name}

@@ -27,6 +27,9 @@ import {
   computeChecksumHex,
   createEmptyBoardDocument,
   createId,
+  normalizeBoardBackground,
+  resolveBackgroundPreset,
+  resolveNotebookDefaultBackground,
 } from '../utils/documentFactory';
 
 const STORAGE_KEY = 'tessera.browser.state.v1';
@@ -107,6 +110,7 @@ function createInitialSeedState(): BrowserState {
     name: 'Workspace',
     icon: 'compass',
     accentColor: '#2563EB',
+    defaultBackground: resolveBackgroundPreset('brainstorming'),
     sortOrder: 0,
     collapsed: false,
     createdAt: now,
@@ -170,6 +174,13 @@ export function createBrowserTesseraAPI(
         if (raw) {
           const parsed = JSON.parse(raw) as BrowserState;
           if (parsed && Array.isArray(parsed.notebooks)) {
+            parsed.notebooks = parsed.notebooks.map((nb) => {
+              const normalizedBg = normalizeBoardBackground(nb.defaultBackground);
+              const { defaultBackground: _raw, ...rest } = nb;
+              return normalizedBg
+                ? { ...rest, defaultBackground: normalizedBg }
+                : rest;
+            });
             return parsed;
           }
         }
@@ -246,11 +257,23 @@ export function createBrowserTesseraAPI(
 
       async createNotebook(input) {
         const now = new Date().toISOString();
+        const resolvedDefaultBackground = input.defaultBackground
+          ? (normalizeBoardBackground(input.defaultBackground) ?? {
+              ...state.settings.defaultBackground,
+            })
+          : input.defaultPresetId
+            ? resolveBackgroundPreset(
+                input.defaultPresetId,
+                state.settings.customBackgroundPresets,
+              )
+            : { ...state.settings.defaultBackground };
+
         const notebook: Notebook = {
           id: createId(),
           name: input.name.trim() || 'Untitled Notebook',
           icon: input.icon ?? 'book',
           accentColor: input.accentColor ?? '#2563EB',
+          defaultBackground: resolvedDefaultBackground,
           sortOrder: state.notebooks.length,
           collapsed: false,
           createdAt: now,
@@ -258,15 +281,34 @@ export function createBrowserTesseraAPI(
         };
         state.notebooks.push(notebook);
         commit();
-        return notebook;
+        return {
+          ...notebook,
+          ...(notebook.defaultBackground
+            ? { defaultBackground: { ...notebook.defaultBackground } }
+            : {}),
+        };
       },
 
       async updateNotebook(id, patch) {
         const nb = state.notebooks.find((n) => n.id === id);
         if (!nb) throw new Error(`Notebook not found: ${id}`);
-        Object.assign(nb, patch, { updatedAt: new Date().toISOString() });
+        const { defaultBackground, ...otherFields } = patch;
+        Object.assign(nb, otherFields, { updatedAt: new Date().toISOString() });
+        if (defaultBackground === null) {
+          delete nb.defaultBackground;
+        } else if (defaultBackground !== undefined) {
+          const normalized = normalizeBoardBackground(defaultBackground);
+          if (normalized) {
+            nb.defaultBackground = normalized;
+          }
+        }
         commit();
-        return { ...nb };
+        return {
+          ...nb,
+          ...(nb.defaultBackground
+            ? { defaultBackground: { ...nb.defaultBackground } }
+            : {}),
+        };
       },
 
       async deleteNotebook(id) {
@@ -354,10 +396,16 @@ export function createBrowserTesseraAPI(
 
       async createBoard(input) {
         const now = new Date().toISOString();
+        const notebook = state.notebooks.find((n) => n.id === input.notebookId);
+        const notebookDefaultBackground = resolveNotebookDefaultBackground(
+          notebook,
+          state.settings.defaultBackground,
+        );
         const doc = createEmptyBoardDocument({
           title: input.title,
           background: input.background,
           presetId: input.presetId,
+          defaultBackground: notebookDefaultBackground,
           customPresets: state.settings.customBackgroundPresets,
           tags: input.tags,
           now,
@@ -795,6 +843,19 @@ export function createBrowserTesseraAPI(
 
       async deleteUnused() {
         const referenced = new Set<string>();
+        if (state.settings.defaultBackground.backgroundImageAssetId) {
+          referenced.add(state.settings.defaultBackground.backgroundImageAssetId);
+        }
+        for (const preset of state.settings.customBackgroundPresets) {
+          if (preset.background.backgroundImageAssetId) {
+            referenced.add(preset.background.backgroundImageAssetId);
+          }
+        }
+        for (const nb of state.notebooks) {
+          if (nb.defaultBackground?.backgroundImageAssetId) {
+            referenced.add(nb.defaultBackground.backgroundImageAssetId);
+          }
+        }
         for (const doc of Object.values(state.documents)) {
           if (doc.background.backgroundImageAssetId) {
             referenced.add(doc.background.backgroundImageAssetId);

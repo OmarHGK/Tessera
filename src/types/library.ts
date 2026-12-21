@@ -29,6 +29,8 @@ export interface Notebook {
   name: string;
   icon: NotebookIcon;
   accentColor: string;
+  /** Default board surface template applied to newly created boards in this notebook. */
+  defaultBackground?: BoardBackground;
   sortOrder: number;
   collapsed?: boolean;
   createdAt: string;
@@ -95,12 +97,18 @@ export interface CreateNotebookInput {
   name: string;
   icon?: NotebookIcon;
   accentColor?: string;
+  /** Optional explicit default board template for boards created inside this notebook. */
+  defaultBackground?: BoardBackground;
+  /** Optional preset ID to initialize this notebook's default board template. */
+  defaultPresetId?: string;
 }
 
 export interface UpdateNotebookInput {
   name?: string;
   icon?: NotebookIcon;
   accentColor?: string;
+  /** Set/update the notebook's default board template, or pass null to inherit app default. */
+  defaultBackground?: BoardBackground | null;
   collapsed?: boolean;
   sortOrder?: number;
 }

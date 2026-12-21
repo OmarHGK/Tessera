@@ -4,10 +4,14 @@
 
 import {
   DOCUMENT_SCHEMA_VERSION,
+  type BoardBackground,
   type BoardDocument,
   type CanvasObject,
 } from '../../src/types/document';
-import { createId } from '../../src/utils/documentFactory';
+import {
+  createId,
+  normalizeBoardBackground,
+} from '../../src/utils/documentFactory';
 
 export interface DocumentValidationResult {
   valid: boolean;
@@ -287,4 +291,15 @@ export function cloneDocumentWithNewIds(
       objectCount: Object.keys(remappedObjects).length,
     },
   };
+}
+
+/**
+ * Validates and normalizes a notebook's persisted `defaultBackground` payload.
+ * Returns `undefined` for missing, null, or invalid values so legacy notebooks
+ * degrade gracefully to the app default template.
+ */
+export function validateNotebookDefaultBackground(
+  value: unknown,
+): BoardBackground | undefined {
+  return normalizeBoardBackground(value);
 }

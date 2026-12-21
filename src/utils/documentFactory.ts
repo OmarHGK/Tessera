@@ -11,10 +11,53 @@ import {
   DEFAULT_CAMERA,
   DOCUMENT_SCHEMA_VERSION,
   type BackgroundPreset,
+  type BackgroundTexture,
+  type BackgroundType,
   type BoardBackground,
   type BoardDocument,
   type BoardLayer,
 } from '../types/document';
+
+const VALID_BACKGROUND_TYPES = new Set<BackgroundType>([
+  'blank',
+  'ruled',
+  'narrow-ruled',
+  'graph',
+  'dotted',
+  'isometric',
+  'hexagonal',
+  'engineering',
+  'blueprint',
+  'image',
+]);
+
+const VALID_BACKGROUND_TEXTURES = new Set<BackgroundTexture>([
+  'none',
+  'paper-subtle',
+  'cotton',
+  'drafting',
+  'blueprint-grain',
+]);
+
+const VALID_IMAGE_MODES = new Set<'tile' | 'contain' | 'cover' | 'center'>([
+  'tile',
+  'contain',
+  'cover',
+  'center',
+]);
+
+const BACKGROUND_TYPE_LABELS: Record<BackgroundType, string> = {
+  blank: 'Blank',
+  ruled: 'Ruled',
+  'narrow-ruled': 'Narrow Ruled',
+  graph: 'Graph',
+  dotted: 'Dotted',
+  isometric: 'Isometric',
+  hexagonal: 'Hexagonal',
+  engineering: 'Engineering',
+  blueprint: 'Blueprint',
+  image: 'Custom Image',
+};
 
 export function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -40,6 +83,195 @@ export function resolveBackgroundPreset(
   return found ? { ...found.background } : { ...DEFAULT_BOARD_BACKGROUND };
 }
 
+export function isCompleteBoardBackground(
+  value: unknown,
+): value is BoardBackground {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const bg = value as Record<string, unknown>;
+  return (
+    typeof bg.type === 'string' &&
+    VALID_BACKGROUND_TYPES.has(bg.type as BackgroundType) &&
+    typeof bg.backgroundColor === 'string' &&
+    typeof bg.gridColor === 'string' &&
+    typeof bg.gridOpacity === 'number' &&
+    Number.isFinite(bg.gridOpacity) &&
+    typeof bg.gridSpacing === 'number' &&
+    Number.isFinite(bg.gridSpacing) &&
+    typeof bg.gridThickness === 'number' &&
+    Number.isFinite(bg.gridThickness) &&
+    typeof bg.majorGridInterval === 'number' &&
+    Number.isFinite(bg.majorGridInterval) &&
+    typeof bg.gridVisible === 'boolean' &&
+    typeof bg.marginGuides === 'boolean' &&
+    typeof bg.marginColor === 'string' &&
+    typeof bg.texture === 'string' &&
+    VALID_BACKGROUND_TEXTURES.has(bg.texture as BackgroundTexture)
+  );
+}
+
+/**
+ * Validates and normalizes an unknown serialized/partial BoardBackground.
+ * Returns undefined if the input is not a valid object or lacks a recognized `type`
+ * and `backgroundColor`, allowing legacy or corrupted entries to degrade safely.
+ */
+export function normalizeBoardBackground(
+  raw: unknown,
+  fallback: BoardBackground = DEFAULT_BOARD_BACKGROUND,
+): BoardBackground | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const src = raw as Record<string, unknown>;
+  if (
+    typeof src.type !== 'string' ||
+    !VALID_BACKGROUND_TYPES.has(src.type as BackgroundType) ||
+    typeof src.backgroundColor !== 'string' ||
+    src.backgroundColor.trim().length === 0
+  ) {
+    return undefined;
+  }
+
+  const clamp = (val: unknown, def: number, min: number, max: number): number =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(min, Math.min(max, val))
+      : def;
+
+  const normalized: BoardBackground = {
+    type: src.type as BackgroundType,
+    backgroundColor: src.backgroundColor.trim(),
+    gridColor:
+      typeof src.gridColor === 'string' && src.gridColor.trim().length > 0
+        ? src.gridColor.trim()
+        : fallback.gridColor,
+    gridOpacity: clamp(src.gridOpacity, fallback.gridOpacity, 0, 1),
+    gridSpacing: clamp(src.gridSpacing, fallback.gridSpacing, 4, 256),
+    gridThickness: clamp(src.gridThickness, fallback.gridThickness, 0.25, 16),
+    majorGridInterval: Math.round(
+      clamp(src.majorGridInterval, fallback.majorGridInterval, 0, 64),
+    ),
+    gridVisible:
+      typeof src.gridVisible === 'boolean'
+        ? src.gridVisible
+        : src.type !== 'blank',
+    marginGuides:
+      typeof src.marginGuides === 'boolean'
+        ? src.marginGuides
+        : fallback.marginGuides,
+    marginColor:
+      typeof src.marginColor === 'string' && src.marginColor.trim().length > 0
+        ? src.marginColor.trim()
+        : fallback.marginColor,
+    texture:
+      typeof src.texture === 'string' &&
+      VALID_BACKGROUND_TEXTURES.has(src.texture as BackgroundTexture)
+        ? (src.texture as BackgroundTexture)
+        : fallback.texture,
+  };
+
+  if (src.backgroundImageAssetId === null || typeof src.backgroundImageAssetId === 'string') {
+    normalized.backgroundImageAssetId = src.backgroundImageAssetId;
+  }
+  if (
+    typeof src.backgroundImageMode === 'string' &&
+    VALID_IMAGE_MODES.has(src.backgroundImageMode as 'tile' | 'contain' | 'cover' | 'center')
+  ) {
+    normalized.backgroundImageMode = src.backgroundImageMode as
+      | 'tile'
+      | 'contain'
+      | 'cover'
+      | 'center';
+  }
+  if (typeof src.backgroundImageOpacity === 'number' && Number.isFinite(src.backgroundImageOpacity)) {
+    normalized.backgroundImageOpacity = Math.max(0, Math.min(1, src.backgroundImageOpacity));
+  }
+  if (typeof src.majorGridColor === 'string' && src.majorGridColor.trim().length > 0) {
+    normalized.majorGridColor = src.majorGridColor.trim();
+  }
+  if (typeof src.majorGridOpacity === 'number' && Number.isFinite(src.majorGridOpacity)) {
+    normalized.majorGridOpacity = Math.max(0, Math.min(1, src.majorGridOpacity));
+  }
+  if (typeof src.marginOffset === 'number' && Number.isFinite(src.marginOffset)) {
+    normalized.marginOffset = src.marginOffset;
+  }
+  if (typeof src.presetId === 'string' && src.presetId.trim().length > 0) {
+    normalized.presetId = src.presetId.trim();
+  }
+
+  return normalized;
+}
+
+export function resolveNotebookDefaultBackground(
+  notebook: { defaultBackground?: BoardBackground } | null | undefined,
+  appDefault: BoardBackground = DEFAULT_BOARD_BACKGROUND,
+): BoardBackground {
+  if (notebook?.defaultBackground) {
+    return { ...notebook.defaultBackground };
+  }
+  return { ...appDefault };
+}
+
+export function areBoardBackgroundsEqual(
+  a: BoardBackground | null | undefined,
+  b: BoardBackground | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  const normColor = (c?: string) => (c ?? '').trim().toLowerCase();
+  if (a.type !== b.type) return false;
+  if (normColor(a.backgroundColor) !== normColor(b.backgroundColor)) return false;
+  if (a.gridVisible !== b.gridVisible) return false;
+  if (a.gridVisible && a.type !== 'blank') {
+    if (normColor(a.gridColor) !== normColor(b.gridColor)) return false;
+    if (Math.abs(a.gridOpacity - b.gridOpacity) > 1e-4) return false;
+    if (a.gridSpacing !== b.gridSpacing) return false;
+    if (Math.abs(a.gridThickness - b.gridThickness) > 1e-4) return false;
+    if (a.majorGridInterval !== b.majorGridInterval) return false;
+    if (a.majorGridInterval > 1) {
+      if (normColor(a.majorGridColor) !== normColor(b.majorGridColor)) return false;
+      if (Math.abs((a.majorGridOpacity ?? 0) - (b.majorGridOpacity ?? 0)) > 1e-4) {
+        return false;
+      }
+    }
+  }
+  if (a.marginGuides !== b.marginGuides) return false;
+  if (a.marginGuides) {
+    if (normColor(a.marginColor) !== normColor(b.marginColor)) return false;
+    if ((a.marginOffset ?? -380) !== (b.marginOffset ?? -380)) return false;
+  }
+  if (a.texture !== b.texture) return false;
+  if (a.type === 'image') {
+    if ((a.backgroundImageAssetId ?? null) !== (b.backgroundImageAssetId ?? null)) {
+      return false;
+    }
+    if ((a.backgroundImageMode ?? 'contain') !== (b.backgroundImageMode ?? 'contain')) {
+      return false;
+    }
+    if (Math.abs((a.backgroundImageOpacity ?? 1) - (b.backgroundImageOpacity ?? 1)) > 1e-4) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function describeBoardBackground(
+  bg: BoardBackground,
+  customPresets: readonly BackgroundPreset[] = [],
+): string {
+  const allPresets = [...BUILT_IN_BACKGROUND_PRESETS, ...customPresets];
+  if (bg.presetId) {
+    const byId = allPresets.find((p) => p.id === bg.presetId);
+    if (byId && areBoardBackgroundsEqual(bg, byId.background)) {
+      return byId.name;
+    }
+  }
+  const byMatch = allPresets.find((p) => areBoardBackgroundsEqual(bg, p.background));
+  if (byMatch) {
+    return byMatch.name;
+  }
+  return `Custom ${BACKGROUND_TYPE_LABELS[bg.type] ?? bg.type}`;
+}
+
 export function createDefaultLayer(): BoardLayer {
   return {
     id: 'layer-default',
@@ -56,6 +288,8 @@ export interface CreateBoardDocumentOptions {
   title: string;
   background?: Partial<BoardBackground>;
   presetId?: string;
+  /** Notebook or app default background used when no explicit presetId or complete background is passed. */
+  defaultBackground?: BoardBackground;
   customPresets?: readonly BackgroundPreset[];
   tags?: string[];
   now?: string;
@@ -65,11 +299,24 @@ export function createEmptyBoardDocument(
   options: CreateBoardDocumentOptions,
 ): BoardDocument {
   const now = options.now ?? new Date().toISOString();
-  const baseBg = resolveBackgroundPreset(options.presetId, options.customPresets);
-  const background: BoardBackground = {
-    ...baseBg,
-    ...(options.background ?? {}),
-  };
+  let background: BoardBackground;
+  if (options.presetId) {
+    const presetBg = resolveBackgroundPreset(options.presetId, options.customPresets);
+    background = {
+      ...presetBg,
+      ...(options.background ?? {}),
+    };
+  } else if (isCompleteBoardBackground(options.background)) {
+    background = { ...options.background };
+  } else {
+    const baseBg = options.defaultBackground
+      ? { ...options.defaultBackground }
+      : { ...DEFAULT_BOARD_BACKGROUND };
+    background = {
+      ...baseBg,
+      ...(options.background ?? {}),
+    };
+  }
 
   return {
     schemaVersion: DOCUMENT_SCHEMA_VERSION,

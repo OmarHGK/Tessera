@@ -3,7 +3,6 @@ import { importImageToBoard } from '../../export';
 import { getTesseraAPI } from '../../services/tesseraClient';
 import { getCanvasController } from '../../store/canvasBridge';
 import { useLibraryStore } from '../../store/libraryStore';
-import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { ToolId } from '../../types/tools';
 
@@ -118,13 +117,10 @@ export function useKeyboardShortcuts({
               });
               nbId = nb.id;
             }
-            const defaultBg =
-              useSettingsStore.getState().settings.defaultBackground;
             const meta = await lib.createBoard({
               notebookId: nbId,
               sectionId: lib.activeSectionId,
               title: 'Untitled Board',
-              background: { ...defaultBg },
             });
             await useWorkspaceStore.getState().openBoard(meta.id);
           })();

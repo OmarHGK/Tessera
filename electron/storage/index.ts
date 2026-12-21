@@ -33,6 +33,8 @@ import {
 import {
   createEmptyBoardDocument,
   createId,
+  resolveBackgroundPreset,
+  resolveNotebookDefaultBackground,
 } from '../../src/utils/documentFactory';
 import type { StorageService, StorageServiceInitOptions } from '../types';
 import { AssetStore } from './assetStore';
@@ -65,6 +67,7 @@ import {
   extractReferencedAssetIds,
   extractSearchableText,
   validateBoardDocument,
+  validateNotebookDefaultBackground,
 } from './validation';
 
 const DB_FILE_NAME = 'tessera.db';
@@ -353,6 +356,7 @@ export async function createStorageService(
       name: 'Workspace',
       icon: 'compass',
       accentColor: '#2563EB',
+      defaultBackground: { ...settings.defaultBackground },
       sortOrder: 0,
       collapsed: false,
       createdAt: now,
@@ -463,11 +467,23 @@ export async function createStorageService(
     async createNotebook(input) {
       assertOpen();
       const now = new Date().toISOString();
+      const resolvedDefaultBackground = input.defaultBackground
+        ? (validateNotebookDefaultBackground(input.defaultBackground) ?? {
+            ...settings.defaultBackground,
+          })
+        : input.defaultPresetId
+          ? resolveBackgroundPreset(
+              input.defaultPresetId,
+              settings.customBackgroundPresets,
+            )
+          : { ...settings.defaultBackground };
+
       const notebook: Notebook = {
         id: createId(),
         name: input.name.trim() || 'Untitled Notebook',
         icon: input.icon ?? 'book',
         accentColor: input.accentColor ?? '#2563EB',
+        defaultBackground: resolvedDefaultBackground,
         sortOrder: db.getNextNotebookSortOrder(),
         collapsed: false,
         createdAt: now,
@@ -486,8 +502,24 @@ export async function createStorageService(
       const existing = db.getNotebook(id);
       if (!existing) throw new Error(`Notebook not found: ${id}`);
 
+      const { defaultBackground: existingDefaultBg, ...restExisting } = existing;
+      let nextDefaultBackground = existingDefaultBg;
+      if (patch.defaultBackground === null) {
+        nextDefaultBackground = undefined;
+      } else if (patch.defaultBackground !== undefined) {
+        const validated = validateNotebookDefaultBackground(
+          patch.defaultBackground,
+        );
+        if (validated) {
+          nextDefaultBackground = validated;
+        }
+      }
+
       const updated: Notebook = {
-        ...existing,
+        ...restExisting,
+        ...(nextDefaultBackground
+          ? { defaultBackground: nextDefaultBackground }
+          : {}),
         ...(patch.name !== undefined
           ? { name: patch.name.trim() || existing.name }
           : {}),
@@ -802,10 +834,15 @@ export async function createStorageService(
       }
 
       const now = new Date().toISOString();
+      const notebookDefaultBackground = resolveNotebookDefaultBackground(
+        notebook,
+        settings.defaultBackground,
+      );
       const doc = createEmptyBoardDocument({
         title: input.title,
         background: input.background,
         presetId: input.presetId,
+        defaultBackground: notebookDefaultBackground,
         customPresets: settings.customBackgroundPresets,
         tags: input.tags,
         now,
@@ -1497,6 +1534,11 @@ export async function createStorageService(
       for (const preset of settings.customBackgroundPresets) {
         if (preset.background.backgroundImageAssetId) {
           referenced.add(preset.background.backgroundImageAssetId);
+        }
+      }
+      for (const nb of db.listNotebooks()) {
+        if (nb.defaultBackground?.backgroundImageAssetId) {
+          referenced.add(nb.defaultBackground.backgroundImageAssetId);
         }
       }
 

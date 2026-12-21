@@ -6,7 +6,7 @@
  */
 
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { BackgroundType } from '../../src/types/document';
+import type { BackgroundType, BoardBackground } from '../../src/types/document';
 import type { ImportedAssetInfo } from '../../src/types/export';
 import type { BackupEntry } from '../../src/types/ipc';
 import type {
@@ -18,6 +18,7 @@ import type {
   NotebookIcon,
   Section,
 } from '../../src/types/library';
+import { validateNotebookDefaultBackground } from './validation';
 
 export interface StoredAssetRecord extends ImportedAssetInfo {
   sha256: string | null;
@@ -58,12 +59,26 @@ function parseTagsJson(raw: unknown): string[] {
   }
 }
 
+function parseDefaultBackgroundJson(raw: unknown): BoardBackground | undefined {
+  if (typeof raw !== 'string' || raw.trim().length === 0) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return validateNotebookDefaultBackground(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
 function mapNotebookRow(row: Record<string, unknown>): Notebook {
+  const defaultBackground = parseDefaultBackgroundJson(
+    row.default_background_json,
+  );
   return {
     id: asString(row.id),
     name: asString(row.name),
     icon: (asString(row.icon, 'book') as NotebookIcon),
     accentColor: asString(row.accent_color, '#2563EB'),
+    ...(defaultBackground ? { defaultBackground } : {}),
     sortOrder: asNumber(row.sort_order),
     collapsed: asNumber(row.collapsed) !== 0,
     createdAt: asString(row.created_at),
@@ -210,6 +225,7 @@ export class StorageDatabase {
         name TEXT NOT NULL,
         icon TEXT NOT NULL DEFAULT 'book',
         accent_color TEXT NOT NULL DEFAULT '#2563EB',
+        default_background_json TEXT,
         sort_order INTEGER NOT NULL DEFAULT 0,
         collapsed INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
@@ -285,6 +301,19 @@ export class StorageDatabase {
         ON backups(board_id, created_at DESC);
     `);
 
+    // Backward-compatible migration: add default_background_json to legacy notebooks tables
+    const notebookColumns = this.db
+      .prepare('PRAGMA table_info(notebooks)')
+      .all();
+    const hasDefaultBgColumn = notebookColumns.some(
+      (col) => asString(col.name) === 'default_background_json',
+    );
+    if (!hasDefaultBgColumn) {
+      this.db.exec(
+        'ALTER TABLE notebooks ADD COLUMN default_background_json TEXT',
+      );
+    }
+
     try {
       this.db.exec(`
         CREATE VIRTUAL TABLE IF NOT EXISTS board_fts USING fts5(
@@ -302,7 +331,7 @@ export class StorageDatabase {
       this.fts5Enabled = false;
     }
 
-    this.setMeta('schema_version', '1');
+    this.setMeta('schema_version', '2');
   }
 
   runInTransaction<T>(fn: () => T): T {
@@ -391,14 +420,17 @@ export class StorageDatabase {
   insertNotebook(notebook: Notebook): void {
     this.db
       .prepare(
-        `INSERT INTO notebooks (id, name, icon, accent_color, sort_order, collapsed, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO notebooks (id, name, icon, accent_color, default_background_json, sort_order, collapsed, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         notebook.id,
         notebook.name,
         notebook.icon,
         notebook.accentColor,
+        notebook.defaultBackground
+          ? JSON.stringify(notebook.defaultBackground)
+          : null,
         notebook.sortOrder,
         notebook.collapsed ? 1 : 0,
         notebook.createdAt,
@@ -410,13 +442,16 @@ export class StorageDatabase {
     this.db
       .prepare(
         `UPDATE notebooks
-         SET name = ?, icon = ?, accent_color = ?, sort_order = ?, collapsed = ?, updated_at = ?
+         SET name = ?, icon = ?, accent_color = ?, default_background_json = ?, sort_order = ?, collapsed = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         notebook.name,
         notebook.icon,
         notebook.accentColor,
+        notebook.defaultBackground
+          ? JSON.stringify(notebook.defaultBackground)
+          : null,
         notebook.sortOrder,
         notebook.collapsed ? 1 : 0,
         notebook.updatedAt,

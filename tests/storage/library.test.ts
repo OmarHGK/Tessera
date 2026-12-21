@@ -1,11 +1,14 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createStorageService } from '../../electron/storage';
 import type { StorageService } from '../../electron/types';
 import {
+  BUILT_IN_BACKGROUND_PRESETS,
   DEFAULT_NODE_PORTS,
+  type BoardBackground,
   type ConnectorObject,
   type ContainerObject,
   type DiagramNodeObject,
@@ -616,5 +619,230 @@ describe('Tessera Storage — Directory Layout, Library CRUD, Moves & Search', (
       query: 'NOT (foo:bar) "unclosed * ^ ---',
     });
     expect(Array.isArray(specialSearch)).toBe(true);
+  });
+
+  it('persists per-notebook default board templates across reload, inherits on new boards, isolates per-board overrides, and protects referenced assets', async () => {
+    const { storageRoot, userDataPath } = await createTempEnv();
+    const svc = await openStorage(storageRoot, userDataPath);
+
+    const engineeringBg = BUILT_IN_BACKGROUND_PRESETS.find(
+      (p) => p.id === 'engineering',
+    )!.background;
+    const customTemplate: BoardBackground = {
+      ...engineeringBg,
+      type: 'isometric',
+      backgroundColor: '#F5F2E9',
+      gridColor: '#546E7A',
+      gridOpacity: 0.3,
+      gridSpacing: 34,
+      gridThickness: 1.25,
+      majorGridInterval: 4,
+      marginGuides: true,
+      marginColor: '#B45309',
+      marginOffset: -320,
+      texture: 'drafting',
+      presetId: undefined,
+    };
+
+    // 1. Create notebook with explicit custom default template & another via defaultPresetId
+    const isoNb = await svc.library.createNotebook({
+      name: 'Mechanical CAD',
+      icon: 'drafting-compass',
+      accentColor: '#0F766E',
+      defaultBackground: customTemplate,
+    });
+    expect(isoNb.defaultBackground).toMatchObject({
+      type: 'isometric',
+      backgroundColor: '#F5F2E9',
+      gridSpacing: 34,
+      marginOffset: -320,
+      texture: 'drafting',
+    });
+
+    const mathNb = await svc.library.createNotebook({
+      name: 'Calculus',
+      icon: 'sigma',
+      defaultPresetId: 'mathematics',
+    });
+    expect(mathNb.defaultBackground?.type).toBe('graph');
+    expect(mathNb.defaultBackground?.presetId).toBe('mathematics');
+
+    // 2. Reload storage service from disk and verify defaultBackground persisted in SQLite
+    await svc.close();
+    const reloaded = await openStorage(storageRoot, userDataPath);
+    const treeAfterReload = await reloaded.library.getTree();
+    const reloadedIsoNb = treeAfterReload.notebooks.find(
+      (n) => n.notebook.id === isoNb.id,
+    )?.notebook;
+    expect(reloadedIsoNb?.defaultBackground).toEqual(isoNb.defaultBackground);
+
+    // 3. New direct board and section board automatically inherit notebook's default template
+    const sec = await reloaded.library.createSection({
+      notebookId: isoNb.id,
+      name: 'Assemblies',
+    });
+    const directBoard = await reloaded.library.createBoard({
+      notebookId: isoNb.id,
+      title: 'Gearbox Layout',
+    });
+    const sectionBoard = await reloaded.library.createBoard({
+      notebookId: isoNb.id,
+      sectionId: sec.id,
+      title: 'Shaft Tolerances',
+    });
+
+    const loadedDirect = await reloaded.board.load(directBoard.id);
+    const loadedSection = await reloaded.board.load(sectionBoard.id);
+    expect(loadedDirect.document.background).toEqual(isoNb.defaultBackground);
+    expect(loadedSection.document.background).toEqual(isoNb.defaultBackground);
+
+    // 4. Explicit per-board override at creation does NOT alter other boards or notebook default
+    const overrideBoard = await reloaded.library.createBoard({
+      notebookId: isoNb.id,
+      title: 'Quick Dark Sketch',
+      presetId: 'dark-blueprint',
+    });
+    const loadedOverride = await reloaded.board.load(overrideBoard.id);
+    expect(loadedOverride.document.background.type).toBe('blueprint');
+    expect(loadedOverride.document.background.backgroundColor).toBe('#162130');
+
+    // Also test overriding an existing board's background on save without affecting siblings/notebook default
+    const lectureBg = BUILT_IN_BACKGROUND_PRESETS.find(
+      (p) => p.id === 'lecture-notes',
+    )!.background;
+    await reloaded.board.save({
+      ...loadedDirect.document,
+      background: { ...lectureBg },
+    });
+    expect((await reloaded.board.load(sectionBoard.id)).document.background).toEqual(
+      isoNb.defaultBackground,
+    );
+
+    // Subsequent board still inherits isoNb's default template
+    const stillInherited = await reloaded.library.createBoard({
+      notebookId: isoNb.id,
+      title: 'Bracket Sketch',
+    });
+    expect((await reloaded.board.load(stillInherited.id)).document.background).toEqual(
+      isoNb.defaultBackground,
+    );
+
+    // 5. Update notebook's default template: existing boards keep their templates; new boards inherit the new default
+    const darkBlueprintBg = BUILT_IN_BACKGROUND_PRESETS.find(
+      (p) => p.id === 'dark-blueprint',
+    )!.background;
+    const updatedNb = await reloaded.library.updateNotebook(isoNb.id, {
+      defaultBackground: darkBlueprintBg,
+    });
+    expect(updatedNb.defaultBackground?.type).toBe('blueprint');
+
+    // Existing boards unaffected
+    expect((await reloaded.board.load(sectionBoard.id)).document.background.type).toBe(
+      'isometric',
+    );
+    expect((await reloaded.board.load(directBoard.id)).document.background.type).toBe(
+      'ruled',
+    );
+
+    // New board inherits updated default template
+    const afterUpdateBoard = await reloaded.library.createBoard({
+      notebookId: isoNb.id,
+      title: 'Blueprint Schematic',
+    });
+    expect(
+      (await reloaded.board.load(afterUpdateBoard.id)).document.background,
+    ).toMatchObject({
+      type: 'blueprint',
+      backgroundColor: '#162130',
+      presetId: 'dark-blueprint',
+    });
+
+    // 6. Notebook default background image asset must be protected from unused-asset cleanup
+    const fakePng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    const importedAsset = await reloaded.assets.importFromBuffer({
+      data: fakePng,
+      fileName: 'grid-paper.png',
+      mimeType: 'image/png',
+    });
+    await reloaded.library.updateNotebook(mathNb.id, {
+      defaultBackground: {
+        ...engineeringBg,
+        type: 'image',
+        backgroundImageAssetId: importedAsset.assetId,
+        backgroundImageMode: 'tile',
+        backgroundImageOpacity: 0.85,
+      },
+    });
+    const cleanup = await reloaded.assets.deleteUnused();
+    expect(cleanup.deletedCount).toBe(0);
+    expect(await reloaded.assets.readAsBuffer(importedAsset.assetId)).not.toBeNull();
+  });
+
+  it('migrates legacy SQLite databases lacking default_background_json and falls back gracefully to app default', async () => {
+    const { storageRoot, userDataPath } = await createTempEnv();
+    await fs.mkdir(path.join(storageRoot, 'Library', 'legacy-nb'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(storageRoot, 'Settings'), { recursive: true });
+
+    // Construct a legacy schema v1 SQLite database WITHOUT the default_background_json column
+    const dbPath = path.join(storageRoot, 'tessera.db');
+    const legacyDb = new DatabaseSync(dbPath);
+    const now = new Date().toISOString();
+    legacyDb.exec(`
+      CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO schema_meta (key, value) VALUES ('schema_version', '1'), ('seeded', '1');
+      CREATE TABLE notebooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL DEFAULT 'book',
+        accent_color TEXT NOT NULL DEFAULT '#2563EB',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        collapsed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO notebooks (id, name, icon, accent_color, sort_order, collapsed, created_at, updated_at)
+      VALUES ('legacy-nb', 'Legacy Notes', 'book', '#2563EB', 0, 0, '${now}', '${now}');
+    `);
+    legacyDb.close();
+
+    // Open with StorageService -> must migrate seamlessly without crashing
+    const svc = await openStorage(storageRoot, userDataPath);
+    const tree = await svc.library.getTree();
+    const legacyNb = tree.notebooks.find((n) => n.notebook.id === 'legacy-nb')?.notebook;
+    expect(legacyNb).toBeTruthy();
+    expect(legacyNb?.name).toBe('Legacy Notes');
+    expect(legacyNb?.defaultBackground).toBeUndefined();
+
+    // Creating a board in the legacy notebook falls back to app settings.defaultBackground
+    const appSettings = await svc.settings.get();
+    const legacyBoard = await svc.library.createBoard({
+      notebookId: 'legacy-nb',
+      title: 'Board In Legacy Notebook',
+    });
+    const loadedLegacyBoard = await svc.board.load(legacyBoard.id);
+    expect(loadedLegacyBoard.document.background).toEqual(
+      appSettings.defaultBackground,
+    );
+
+    // Updating the migrated notebook's default template now persists cleanly
+    const mathBg = BUILT_IN_BACKGROUND_PRESETS.find(
+      (p) => p.id === 'mathematics',
+    )!.background;
+    const migratedUpdated = await svc.library.updateNotebook('legacy-nb', {
+      defaultBackground: mathBg,
+    });
+    expect(migratedUpdated.defaultBackground?.type).toBe('graph');
+
+    const newBoardAfterUpdate = await svc.library.createBoard({
+      notebookId: 'legacy-nb',
+      title: 'Graph Board After Migration',
+    });
+    expect(
+      (await svc.board.load(newBoardAfterUpdate.id)).document.background.type,
+    ).toBe('graph');
   });
 });
