@@ -981,7 +981,7 @@ export function createBrowserTesseraAPI(
       async getInfo() {
         return {
           platform: 'web',
-          appVersion: '0.1.0',
+          appVersion: '0.1.1',
           storageLocation: state.settings.storageLocation,
           isPackaged: false,
           runtime: 'browser',

@@ -13,7 +13,7 @@
  * - 3-layer React `<CanvasViewport />` component & imperative `CanvasController`
  */
 
-export const ENGINE_VERSION = '0.1.0';
+export const ENGINE_VERSION = '0.1.1';
 
 // Public types
 export type {
