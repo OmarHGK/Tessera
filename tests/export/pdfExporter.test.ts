@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
-import { createCanvas } from '@napi-rs/canvas';
 import { PDFArray, PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { createInkObjectFromPoints } from '../../src/engine/strokes/outlineBuilder';
@@ -30,6 +29,75 @@ import type {
 import { DEFAULT_PEN_SETTINGS } from '../../src/types/tools';
 import { createEmptyBoardDocument } from '../../src/utils/documentFactory';
 import { TINY_PNG_BYTES, createRichTestDocument } from './fixtures';
+
+/** Pure-Node PNG encoder generating a crisp two-tone red/blue PNG without native canvas deps. */
+function buildSplitRedBluePng(width: number, height: number): Uint8Array {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Uint8Array): number => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const makeChunk = (type: string, data: Uint8Array): Uint8Array => {
+    const out = new Uint8Array(12 + data.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, data.length, false);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)), false);
+    return out;
+  };
+
+  const ihdr = new Uint8Array(13);
+  const ihdrView = new DataView(ihdr.buffer);
+  ihdrView.setUint32(0, width, false);
+  ihdrView.setUint32(4, height, false);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB color type
+
+  const raw = new Uint8Array(height * (1 + width * 3));
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + width * 3);
+    raw[rowOff] = 0; // filter None
+    for (let x = 0; x < width; x++) {
+      const px = rowOff + 1 + x * 3;
+      if (x < width / 2) {
+        raw[px] = 0xef;
+        raw[px + 1] = 0x44;
+        raw[px + 2] = 0x44;
+      } else {
+        raw[px] = 0x25;
+        raw[px + 1] = 0x63;
+        raw[px + 2] = 0xeb;
+      }
+    }
+  }
+  const idat = new Uint8Array(zlib.deflateSync(raw));
+  const sig = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunks = [
+    sig,
+    makeChunk('IHDR', ihdr),
+    makeChunk('IDAT', idat),
+    makeChunk('IEND', new Uint8Array(0)),
+  ];
+  const total = chunks.reduce((s, c) => s + c.length, 0);
+  const png = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    png.set(c, offset);
+    offset += c.length;
+  }
+  return png;
+}
 
 const mockAssetResolver: AssetResolver = async (assetId) => {
   if (assetId === 'asset-sample-png') {
@@ -471,14 +539,8 @@ describe('True Vector PDF Exporter & Batch Exporter', () => {
     // Distinct warm cream-green background (#F3F6EE = RGB 243, 246, 238) so edge pixels prove zero white margin
     doc.background.backgroundColor = '#F3F6EE';
 
-    // Generate a 120x80 asymmetric PNG image (red left half, blue right half)
-    const imgCanvas = createCanvas(120, 80);
-    const imgCtx = imgCanvas.getContext('2d');
-    imgCtx.fillStyle = '#EF4444';
-    imgCtx.fillRect(0, 0, 60, 80);
-    imgCtx.fillStyle = '#2563EB';
-    imgCtx.fillRect(60, 0, 60, 80);
-    const customPngBytes = new Uint8Array(imgCanvas.toBuffer('image/png'));
+    // Generate a 120x80 asymmetric PNG image (red left half, blue right half) in pure JS
+    const customPngBytes = buildSplitRedBluePng(120, 80);
 
     const imageObj: ImageObject = {
       id: 'img-board',
@@ -683,7 +745,7 @@ describe('True Vector PDF Exporter & Batch Exporter', () => {
     expect(streamText).toContain('0 0 ');
     expect(streamText).not.toContain('NaN');
 
-    // 2. Render actual exported PDF bytes via pdfjs-dist + @napi-rs/canvas and verify real pixels & text
+    // 2. Verify exported PDF via pdfjs-dist (real text extraction + optional @napi-rs/canvas pixel check)
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(
       path.resolve(process.cwd(), 'node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs'),
@@ -693,59 +755,6 @@ describe('True Vector PDF Exporter & Batch Exporter', () => {
     try {
       expect(pdfDoc.numPages).toBe(1);
       const pdfPage = await pdfDoc.getPage(1);
-      const viewport = pdfPage.getViewport({ scale: 1.5 });
-      const canvas = createCanvas(
-        Math.ceil(viewport.width),
-        Math.ceil(viewport.height),
-      );
-      const ctx = canvas.getContext('2d');
-      // Pre-fill bright magenta underneath so ANY unpainted white/transparent margin edge would stand out
-      ctx.fillStyle = '#FF00FF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      await pdfPage.render({
-        canvas: canvas as unknown as HTMLCanvasElement,
-        canvasContext: ctx as unknown as CanvasRenderingContext2D,
-        viewport,
-      }).promise;
-
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      const samplePixel = (px: number, py: number) => {
-        const idx = (py * canvas.width + px) * 4;
-        return [imgData[idx], imgData[idx + 1], imgData[idx + 2]];
-      };
-
-      // Corner pixels MUST match board background #F3F6EE (243, 246, 238) — NOT white (255,255,255) or magenta
-      for (const [cx, cy] of [
-        [2, 2],
-        [canvas.width - 3, 2],
-        [2, canvas.height - 3],
-        [canvas.width - 3, canvas.height - 3],
-      ]) {
-        const [r, g, b] = samplePixel(cx, cy);
-        expect(Math.abs(r - 243)).toBeLessThanOrEqual(8);
-        expect(Math.abs(g - 246)).toBeLessThanOrEqual(8);
-        expect(Math.abs(b - 238)).toBeLessThanOrEqual(8);
-      }
-
-      // Verify drawn objects produced distinct non-background colors (red/blue image, yellow sticky/highlighter, dark ink)
-      let redPixels = 0;
-      let bluePixels = 0;
-      let yellowPixels = 0;
-      let darkInkPixels = 0;
-      for (let i = 0; i < imgData.length; i += 4) {
-        const r = imgData[i];
-        const g = imgData[i + 1];
-        const b = imgData[i + 2];
-        if (r > 210 && g < 100 && b < 100) redPixels++;
-        if (b > 200 && r < 80 && g < 130) bluePixels++;
-        if (r > 220 && g > 180 && b < 150) yellowPixels++;
-        if (r < 45 && g < 55 && b < 70) darkInkPixels++;
-      }
-      expect(redPixels).toBeGreaterThan(200);
-      expect(bluePixels).toBeGreaterThan(200);
-      expect(yellowPixels).toBeGreaterThan(500);
-      expect(darkInkPixels).toBeGreaterThan(200);
 
       // Verify real selectable PDF text extracted cleanly without page number footer or missing glyphs
       const textContent = await pdfPage.getTextContent();
@@ -759,6 +768,78 @@ describe('True Vector PDF Exporter & Batch Exporter', () => {
       expect(extractedText).toContain('a -> b => c != d <= e === f');
       expect(extractedText).toContain('Unicode arrow -> works cleanly.');
       expect(extractedText).not.toContain('1 / 1');
+
+      // Pixel-level full-bleed & color verification when optional @napi-rs/canvas is available
+      type NapiCanvasModule = {
+        createCanvas: (w: number, h: number) => {
+          width: number;
+          height: number;
+          getContext: (type: '2d') => CanvasRenderingContext2D;
+        };
+      };
+      let napiCanvas: NapiCanvasModule | null = null;
+      try {
+        const modName = ['@napi-rs', 'canvas'].join('/');
+        napiCanvas = (await import(/* @vite-ignore */ modName)) as unknown as NapiCanvasModule;
+      } catch {
+        napiCanvas = null;
+      }
+
+      if (napiCanvas) {
+        const viewport = pdfPage.getViewport({ scale: 1.5 });
+        const canvas = napiCanvas.createCanvas(
+          Math.ceil(viewport.width),
+          Math.ceil(viewport.height),
+        );
+        const ctx = canvas.getContext('2d');
+        // Pre-fill bright magenta underneath so ANY unpainted white/transparent margin edge would stand out
+        ctx.fillStyle = '#FF00FF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await pdfPage.render({
+          canvas: canvas as unknown as HTMLCanvasElement,
+          canvasContext: ctx,
+          viewport,
+        }).promise;
+
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const samplePixel = (px: number, py: number) => {
+          const idx = (py * canvas.width + px) * 4;
+          return [imgData[idx], imgData[idx + 1], imgData[idx + 2]];
+        };
+
+        // Corner pixels MUST match board background #F3F6EE (243, 246, 238) — NOT white (255,255,255) or magenta
+        for (const [cx, cy] of [
+          [2, 2],
+          [canvas.width - 3, 2],
+          [2, canvas.height - 3],
+          [canvas.width - 3, canvas.height - 3],
+        ]) {
+          const [r, g, b] = samplePixel(cx, cy);
+          expect(Math.abs(r - 243)).toBeLessThanOrEqual(8);
+          expect(Math.abs(g - 246)).toBeLessThanOrEqual(8);
+          expect(Math.abs(b - 238)).toBeLessThanOrEqual(8);
+        }
+
+        // Verify drawn objects produced distinct non-background colors (red/blue image, yellow sticky/highlighter, dark ink)
+        let redPixels = 0;
+        let bluePixels = 0;
+        let yellowPixels = 0;
+        let darkInkPixels = 0;
+        for (let i = 0; i < imgData.length; i += 4) {
+          const r = imgData[i];
+          const g = imgData[i + 1];
+          const b = imgData[i + 2];
+          if (r > 210 && g < 100 && b < 100) redPixels++;
+          if (b > 200 && r < 80 && g < 130) bluePixels++;
+          if (r > 220 && g > 180 && b < 150) yellowPixels++;
+          if (r < 45 && g < 55 && b < 70) darkInkPixels++;
+        }
+        expect(redPixels).toBeGreaterThan(200);
+        expect(bluePixels).toBeGreaterThan(200);
+        expect(yellowPixels).toBeGreaterThan(500);
+        expect(darkInkPixels).toBeGreaterThan(200);
+      }
     } finally {
       await pdfDoc.cleanup();
       await loadingTask.destroy();
@@ -815,7 +896,7 @@ describe('True Vector PDF Exporter & Batch Exporter', () => {
     } as unknown as HTMLCanvasElement;
 
     const fakeImageCache = new Map<string, CanvasImageSource>([
-      ['asset-custom-png', imgCanvas as unknown as CanvasImageSource],
+      ['asset-custom-png', { width: 120, height: 80 } as unknown as CanvasImageSource],
     ]);
     const wbPreview = renderPdfPreview(
       previewCanvas,

@@ -42,7 +42,9 @@ export {
   computeExportBounds,
   computeObjectBounds,
   computePdfPreviewInfo,
+  resolveEffectivePdfMarginMm,
   resolvePaperDimensionsMm,
+  resolveWhiteboardPageMetrics,
 } from './pagination';
 
 // Vector SVG exporter

@@ -119,6 +119,7 @@ export function ExportDialog() {
   const [previewImages, setPreviewImages] = useState<
     ReadonlyMap<string, CanvasImageSource>
   >(() => new Map());
+  const previewBitmapsRef = useRef<ImageBitmap[]>([]);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Initialize dialog state when opened
@@ -211,34 +212,70 @@ export function ExportDialog() {
     return computePdfPreviewInfo(activeDocument, pdfOptions, selectedObjectIds);
   }, [activeDocument, activeModal, pdfOptions, selectedObjectIds]);
 
-  // Resolve and decode board image assets (images, screenshots, imported PDF pages, background image)
-  // so the Live Page Preview matches the actual exported PDF rather than showing grey boxes.
-  useEffect(() => {
-    if (activeModal !== 'export' || tab !== 'pdf' || !activeDocument) return;
-
-    const assetIds = new Set<string>();
+  // Stable sorted list of referenced image asset IDs so autosave or non-image edits
+  // never tear down or re-decode preview bitmaps unnecessarily.
+  const previewAssetIdsKey = useMemo(() => {
+    if (activeModal !== 'export' || tab !== 'pdf' || !activeDocument) return '';
+    const ids = new Set<string>();
     if (activeDocument.background.backgroundImageAssetId) {
-      assetIds.add(activeDocument.background.backgroundImageAssetId);
+      ids.add(activeDocument.background.backgroundImageAssetId);
     }
     for (const obj of Object.values(activeDocument.objects)) {
       if (obj.visible && obj.type === 'image' && obj.assetId) {
-        assetIds.add(obj.assetId);
+        ids.add(obj.assetId);
       }
     }
+    return Array.from(ids).sort().join('\0');
+  }, [activeModal, tab, activeDocument]);
 
-    if (assetIds.size === 0) {
+  // Close any remaining ImageBitmaps strictly on component unmount.
+  useEffect(() => {
+    return () => {
+      for (const bmp of previewBitmapsRef.current) {
+        try {
+          bmp.close();
+        } catch {
+          // Ignore already-closed bitmaps
+        }
+      }
+      previewBitmapsRef.current = [];
+    };
+  }, []);
+
+  // Resolve and decode board image assets (images, screenshots, imported PDF pages, background image)
+  // so the Live Page Preview matches the actual exported PDF rather than showing grey boxes.
+  // Old ImageBitmaps are closed ONLY after state is swapped so `renderPdfPreview` never reads a detached bitmap.
+  useEffect(() => {
+    const closeBitmaps = (bitmaps: ImageBitmap[]) => {
+      for (const bmp of bitmaps) {
+        try {
+          bmp.close();
+        } catch {
+          // Ignore already-closed bitmaps
+        }
+      }
+    };
+
+    if (!previewAssetIdsKey) {
+      const stale = previewBitmapsRef.current;
+      previewBitmapsRef.current = [];
       setPreviewImages((prev) => (prev.size === 0 ? prev : new Map()));
+      if (stale.length > 0) {
+        // Defer closing until after React commits the empty map
+        queueMicrotask(() => closeBitmaps(stale));
+      }
       return;
     }
 
+    const assetIds = previewAssetIdsKey.split('\0');
     let cancelled = false;
-    const bitmapsToClose: ImageBitmap[] = [];
+    const newlyDecodedBitmaps: ImageBitmap[] = [];
     const resolver = createApiAssetResolver(getTesseraAPI());
 
     const decodeAll = async () => {
       const loaded = new Map<string, CanvasImageSource>();
       await Promise.all(
-        Array.from(assetIds).map(async (id) => {
+        assetIds.map(async (id) => {
           try {
             const resolved = await resolver(id);
             if (!resolved || cancelled) return;
@@ -256,7 +293,7 @@ export function ExportDialog() {
                   bmp.close();
                   return;
                 }
-                bitmapsToClose.push(bmp);
+                newlyDecodedBitmaps.push(bmp);
                 loaded.set(id, bmp);
                 return;
               } catch {
@@ -279,23 +316,23 @@ export function ExportDialog() {
           }
         }),
       );
-      if (!cancelled) {
-        setPreviewImages(loaded);
+      if (cancelled) {
+        closeBitmaps(newlyDecodedBitmaps);
+        return;
+      }
+      const previousBitmaps = previewBitmapsRef.current;
+      previewBitmapsRef.current = newlyDecodedBitmaps;
+      setPreviewImages(loaded);
+      if (previousBitmaps.length > 0) {
+        queueMicrotask(() => closeBitmaps(previousBitmaps));
       }
     };
 
     void decodeAll();
     return () => {
       cancelled = true;
-      for (const bmp of bitmapsToClose) {
-        try {
-          bmp.close();
-        } catch {
-          // Ignore already-closed bitmaps
-        }
-      }
     };
-  }, [activeModal, tab, activeDocument]);
+  }, [previewAssetIdsKey]);
 
   // Live PDF preview canvas render
   useEffect(() => {

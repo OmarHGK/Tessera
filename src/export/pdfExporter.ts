@@ -82,7 +82,11 @@ import {
   wrapTextLines,
   type PathCommand,
 } from './geometry';
-import { MM_TO_PT, computePdfPreviewInfo } from './pagination';
+import {
+  MM_TO_PT,
+  computePdfPreviewInfo,
+  resolveEffectivePdfMarginMm,
+} from './pagination';
 import {
   embedTesseraFonts,
   sanitizeTextForPdfFont,
@@ -1455,11 +1459,7 @@ async function appendBoardPagesToPdf(
 
   const pageWidthPt = info.pageWidthMm * MM_TO_PT;
   const pageHeightPt = info.pageHeightMm * MM_TO_PT;
-  const maxMarginMm = Math.min(info.pageWidthMm, info.pageHeightMm) * 0.4;
-  const marginMm = Math.max(
-    0,
-    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 0, maxMarginMm),
-  );
+  const marginMm = resolveEffectivePdfMarginMm(options, info);
   const marginPt = marginMm * MM_TO_PT;
   const printableWidthPt = Math.max(1, pageWidthPt - marginPt * 2);
   const printableHeightPt = Math.max(1, pageHeightPt - marginPt * 2);
@@ -1663,11 +1663,7 @@ export function renderPdfPreview(
   let maxX = info.contentBounds.x + info.contentBounds.width;
   let maxY = info.contentBounds.y + info.contentBounds.height;
 
-  const maxMarginMm = Math.min(info.pageWidthMm, info.pageHeightMm) * 0.4;
-  const marginMm = Math.max(
-    0,
-    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 0, maxMarginMm),
-  );
+  const marginMm = resolveEffectivePdfMarginMm(options, info);
   const printableW = Math.max(1, info.pageWidthMm - marginMm * 2);
   const printableH = Math.max(1, info.pageHeightMm - marginMm * 2);
 

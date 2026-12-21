@@ -384,6 +384,80 @@ const MAX_WHITEBOARD_PAGE_MM = 5000;
 const MIN_WHITEBOARD_LONG_SIDE_MM = 20;
 
 /**
+ * Computes exact content-matched dimensions and effective clamped margin for
+ * `'whiteboard'` layout mode. Shared by `computePdfPreviewInfo`,
+ * `appendBoardPagesToPdf`, and `renderPdfPreview` so page size and margin
+ * calculations are guaranteed identical.
+ */
+export function resolveWhiteboardPageMetrics(
+  contentBounds: Bounds,
+  requestedMarginMm: number,
+): {
+  contentWidthMm: number;
+  contentHeightMm: number;
+  marginMm: number;
+  pageWidthMm: number;
+  pageHeightMm: number;
+  resolvedOrientation: 'portrait' | 'landscape';
+} {
+  let contentWidthMm = Math.max(1, contentBounds.width) / PX_PER_MM;
+  let contentHeightMm = Math.max(1, contentBounds.height) / PX_PER_MM;
+
+  const maxSide = Math.max(contentWidthMm, contentHeightMm);
+  if (maxSide > MAX_WHITEBOARD_PAGE_MM) {
+    const shrink = MAX_WHITEBOARD_PAGE_MM / maxSide;
+    contentWidthMm *= shrink;
+    contentHeightMm *= shrink;
+  } else if (maxSide < MIN_WHITEBOARD_LONG_SIDE_MM) {
+    const grow = MIN_WHITEBOARD_LONG_SIDE_MM / maxSide;
+    contentWidthMm *= grow;
+    contentHeightMm *= grow;
+  }
+
+  const rawMargin = Math.max(
+    0,
+    Number.isFinite(requestedMarginMm) ? requestedMarginMm : 0,
+  );
+  const maxByContent = Math.min(contentWidthMm, contentHeightMm) * 0.4;
+  const maxByPdfLimit = Math.max(
+    0,
+    (MAX_WHITEBOARD_PAGE_MM - Math.max(contentWidthMm, contentHeightMm)) / 2,
+  );
+  const marginMm = Math.min(rawMargin, maxByContent, maxByPdfLimit);
+  const pageWidthMm = contentWidthMm + marginMm * 2;
+  const pageHeightMm = contentHeightMm + marginMm * 2;
+  const resolvedOrientation: 'portrait' | 'landscape' =
+    pageWidthMm >= pageHeightMm ? 'landscape' : 'portrait';
+
+  return {
+    contentWidthMm,
+    contentHeightMm,
+    marginMm,
+    pageWidthMm,
+    pageHeightMm,
+    resolvedOrientation,
+  };
+}
+
+/**
+ * Resolves the exact effective PDF page margin in millimeters for any layout mode,
+ * keeping `computePdfPreviewInfo`, `exportBoardToPdf`, and `renderPdfPreview` in lockstep.
+ */
+export function resolveEffectivePdfMarginMm(
+  options: PdfExportOptions,
+  info: PdfPreviewInfo,
+): number {
+  if (options.layoutMode === 'whiteboard') {
+    return resolveWhiteboardPageMetrics(info.contentBounds, options.marginMm).marginMm;
+  }
+  const maxMarginMm = Math.min(info.pageWidthMm, info.pageHeightMm) * 0.4;
+  return Math.max(
+    0,
+    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 0, maxMarginMm),
+  );
+}
+
+/**
  * Computes exact PDF pagination metadata (`pageWidthMm`, `pageHeightMm`,
  * `resolvedOrientation`, `columns`, `rows`, `pageCount`, `contentBounds`,
  * and row-major world-space `pageRects`) for `'whiteboard'` (Microsoft
@@ -413,35 +487,12 @@ export function computePdfPreviewInfo(
   );
 
   if (isWhiteboardMode) {
-    let contentWmm = Math.max(1, contentBounds.width) / PX_PER_MM;
-    let contentHmm = Math.max(1, contentBounds.height) / PX_PER_MM;
-
-    const maxSide = Math.max(contentWmm, contentHmm);
-    if (maxSide > MAX_WHITEBOARD_PAGE_MM) {
-      const shrink = MAX_WHITEBOARD_PAGE_MM / maxSide;
-      contentWmm *= shrink;
-      contentHmm *= shrink;
-    } else if (maxSide < MIN_WHITEBOARD_LONG_SIDE_MM) {
-      const grow = MIN_WHITEBOARD_LONG_SIDE_MM / maxSide;
-      contentWmm *= grow;
-      contentHmm *= grow;
-    }
-
-    const maxMargin = Math.min(contentWmm, contentHmm) * 0.4;
-    const marginMm = Math.max(
-      0,
-      Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 0, maxMargin),
-    );
-    const pageWidthMm = contentWmm + marginMm * 2;
-    const pageHeightMm = contentHmm + marginMm * 2;
-    const resolvedOrientation: 'portrait' | 'landscape' =
-      pageWidthMm >= pageHeightMm ? 'landscape' : 'portrait';
-
+    const metrics = resolveWhiteboardPageMetrics(contentBounds, options.marginMm);
     return {
       pageCount: 1,
-      pageWidthMm,
-      pageHeightMm,
-      resolvedOrientation,
+      pageWidthMm: metrics.pageWidthMm,
+      pageHeightMm: metrics.pageHeightMm,
+      resolvedOrientation: metrics.resolvedOrientation,
       columns: 1,
       rows: 1,
       contentBounds,

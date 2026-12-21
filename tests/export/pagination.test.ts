@@ -3,7 +3,9 @@ import {
   DEFAULT_EMPTY_BOUNDS,
   computeExportBounds,
   computePdfPreviewInfo,
+  resolveEffectivePdfMarginMm,
   resolvePaperDimensionsMm,
+  resolveWhiteboardPageMetrics,
 } from '../../src/export';
 import type { PdfExportOptions, ShapeObject } from '../../src/types';
 import { createEmptyBoardDocument } from '../../src/utils/documentFactory';
@@ -293,5 +295,27 @@ describe('Export Bounds & PDF Pagination Math', () => {
       hugeInfo.contentBounds.width / hugeInfo.contentBounds.height,
       3,
     );
+
+    // Tiny board (20x20 mm) with large requested marginMm (15 mm) clamps identically across pagination & PDF exporter
+    const tinyDoc = createEmptyBoardDocument({ title: 'Tiny Dot Board' });
+    const tinyShape = makeShape('tiny', 0, 0, 10, 10);
+    tinyDoc.objects[tinyShape.id] = tinyShape;
+    tinyDoc.objectOrder.push(tinyShape.id);
+
+    const tinyOpts: PdfExportOptions = {
+      format: 'pdf',
+      scope: 'entire-board',
+      layoutMode: 'whiteboard',
+      paperSize: 'A4',
+      orientation: 'auto',
+      includeBackground: true,
+      marginMm: 15,
+    };
+    const tinyInfo = computePdfPreviewInfo(tinyDoc, tinyOpts);
+    const metrics = resolveWhiteboardPageMetrics(tinyInfo.contentBounds, tinyOpts.marginMm);
+    const effectiveMargin = resolveEffectivePdfMarginMm(tinyOpts, tinyInfo);
+    expect(effectiveMargin).toBeCloseTo(metrics.marginMm, 6);
+    expect(tinyInfo.pageWidthMm - effectiveMargin * 2).toBeCloseTo(metrics.contentWidthMm, 6);
+    expect(tinyInfo.pageHeightMm - effectiveMargin * 2).toBeCloseTo(metrics.contentHeightMm, 6);
   });
 });
