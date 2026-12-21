@@ -1,5 +1,5 @@
 import { Pencil, Plus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
@@ -68,6 +68,7 @@ export function ToolInspector() {
   const formattedPenColor = pen.color.toUpperCase();
   const [inkHexDraft, setInkHexDraft] = useState(formattedPenColor);
   const [inkHexFocused, setInkHexFocused] = useState(false);
+  const skipNextInkBlurCommitRef = useRef(false);
 
   useEffect(() => {
     if (!inkHexFocused) {
@@ -470,12 +471,20 @@ export function ToolInspector() {
                 }}
                 onBlur={() => {
                   setInkHexFocused(false);
+                  if (skipNextInkBlurCommitRef.current) {
+                    skipNextInkBlurCommitRef.current = false;
+                    setInkHexDraft(formattedPenColor);
+                    return;
+                  }
                   commitInkHexDraft(inkHexDraft);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.currentTarget.blur();
                   } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    skipNextInkBlurCommitRef.current = true;
                     setInkHexDraft(formattedPenColor);
                     e.currentTarget.blur();
                   }

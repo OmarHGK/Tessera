@@ -200,7 +200,7 @@ export function CanvasToolbar({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenPopover(null);
+      if (e.key === 'Escape' && !e.defaultPrevented) setOpenPopover(null);
     };
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('keydown', onKeyDown);

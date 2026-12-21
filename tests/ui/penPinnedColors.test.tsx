@@ -177,6 +177,75 @@ describe('Per-Pen Pinned Colors UI (CanvasToolbar & ToolInspector)', () => {
     ).toEqual([...DEFAULT_PEN_PINNED_COLORS.highlighter]);
   });
 
+  it('cancels hex edits on Escape without committing and keeps the toolbar popover open', async () => {
+    await act(async () => {
+      root.render(
+        <>
+          <CanvasToolbar onImportImage={() => {}} onImportPdf={() => {}} />
+          <ToolInspector />
+        </>,
+      );
+    });
+
+    // 1. Open pinned colors popover in CanvasToolbar
+    const editToolbarBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit Ballpoint pinned colors"]',
+    )!;
+    await act(async () => {
+      editToolbarBtn.click();
+    });
+
+    const slotHexInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="pen-pinned-colors-editor"] input[aria-label="Pinned slot hex value"]',
+    )!;
+    expect(slotHexInput.value).toBe('#1C2430');
+
+    // Type shorthand `#f00` (valid on blur, not auto-committed on change) and press Escape
+    await act(async () => {
+      slotHexInput.focus();
+      setInputValue(slotHexInput, '#f00');
+      slotHexInput.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    // Must revert instead of committing #FF0000, and keep the popover mounted
+    expect(
+      useSettingsStore.getState().settings.penPinnedColors.ballpoint[0],
+    ).toBe('#1C2430');
+    expect(slotHexInput.value).toBe('#1C2430');
+    expect(
+      container.querySelector('[data-testid="pen-pinned-colors-editor"]'),
+    ).toBeTruthy();
+
+    // 2. Also verify Escape cancels ToolInspector Ink Color hex input without committing
+    const inkHexInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Ink Color hex color"]',
+    )!;
+    expect(inkHexInput.value).toBe('#1C2430');
+
+    await act(async () => {
+      inkHexInput.focus();
+      setInputValue(inkHexInput, '0f0');
+      inkHexInput.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    expect(useWorkspaceStore.getState().toolState.pens.ballpoint.color).toBe(
+      '#1C2430',
+    );
+    expect(inkHexInput.value).toBe('#1C2430');
+  });
+
   it('edits pinned colors inline in ToolInspector and disables removal at minimum of 1', async () => {
     // Start fountain pen with 2 pinned colors to test minimum-1 enforcement
     await act(async () => {

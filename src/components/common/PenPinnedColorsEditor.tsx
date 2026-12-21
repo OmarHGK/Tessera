@@ -1,5 +1,5 @@
 import { Check, Plus, RotateCcw, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { InkToolPreset } from '../../types/document';
 import {
   arePenPinnedColorsDefault,
@@ -93,6 +93,7 @@ export function PenPinnedColorsEditor({
 
   const [hexDraft, setHexDraft] = useState(currentSlotColor);
   const [hexFocused, setHexFocused] = useState(false);
+  const skipNextBlurCommitRef = useRef(false);
 
   useEffect(() => {
     if (!hexFocused) {
@@ -267,12 +268,20 @@ export function PenPinnedColorsEditor({
             }}
             onBlur={() => {
               setHexFocused(false);
+              if (skipNextBlurCommitRef.current) {
+                skipNextBlurCommitRef.current = false;
+                setHexDraft(currentSlotColor);
+                return;
+              }
               commitHexDraft(hexDraft);
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.currentTarget.blur();
               } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                skipNextBlurCommitRef.current = true;
                 setHexDraft(currentSlotColor);
                 e.currentTarget.blur();
               }
