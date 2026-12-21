@@ -32,6 +32,7 @@ import {
   findPaperPageAtPoint,
   getEffectivePaperLayout,
   getInitialPaperCamera,
+  getPaperFillCamera,
   getPaperTotalBounds,
 } from '../utils/paperLayout';
 import { renderBackgroundToCanvas } from './backgroundRenderer';
@@ -219,6 +220,9 @@ interface EngineRuntime {
   hiddenDuringErase: Set<string>;
   editingObjectId: string | null;
   dirty: { bg: boolean; scene: boolean; overlay: boolean };
+  paperAutoFillActive: boolean;
+  paperInitialFillApplied: boolean;
+  viewportMeasured: boolean;
   rafId: number | null;
   lastCameraEmitTs: number;
   lastCursorEmitTs: number;
@@ -487,6 +491,9 @@ export const CanvasViewport = React.forwardRef<
       hiddenDuringErase: new Set(),
       editingObjectId: null,
       dirty: { bg: true, scene: true, overlay: true },
+      paperAutoFillActive: Boolean(getEffectivePaperLayout(propDocument.background)),
+      paperInitialFillApplied: false,
+      viewportMeasured: false,
       rafId: null,
       lastCameraEmitTs: 0,
       lastCursorEmitTs: 0,
@@ -707,6 +714,27 @@ export const CanvasViewport = React.forwardRef<
     [scheduleRender],
   );
 
+  const applyPaperFillCamera = React.useCallback(
+    (
+      rt: EngineRuntime,
+      paper: NonNullable<ReturnType<typeof getEffectivePaperLayout>>,
+      forceEmit = true,
+    ) => {
+      if (!rt.viewportMeasured || rt.viewport.width <= 1 || rt.viewport.height <= 1) {
+        return;
+      }
+      const limits = {
+        minZoom: settingsRef.current.zoomBehavior.minZoom,
+        maxZoom: settingsRef.current.zoomBehavior.maxZoom,
+      };
+      const fillCam = getPaperFillCamera(paper, rt.viewport, limits);
+      rt.paperInitialFillApplied = true;
+      rt.paperAutoFillActive = true;
+      setCameraInternal(fillCam, forceEmit);
+    },
+    [setCameraInternal],
+  );
+
   const commitCommand = React.useCallback(
     (command: CanvasCommand, options?: { alreadyExecutedDoc?: BoardDocument; refreshBg?: boolean }) => {
       const rt = runtimeRef.current;
@@ -839,6 +867,9 @@ export const CanvasViewport = React.forwardRef<
       rt.lassoPoints = [];
       rt.snapGuides = [];
       rt.hiddenDuringErase.clear();
+      const nextPaper = getEffectivePaperLayout(propDocument.background);
+      rt.paperAutoFillActive = Boolean(nextPaper);
+      rt.paperInitialFillApplied = false;
       if (rt.editingObjectId) {
         rt.editingObjectId = null;
         setInlineEdit(null);
@@ -847,16 +878,34 @@ export const CanvasViewport = React.forwardRef<
       scheduleRender({ bg: true, scene: true, overlay: true });
       emitHistory();
       callbacksRef.current.onSelectionChange?.([]);
-      callbacksRef.current.onCameraChange?.({ ...rt.camera });
+      if (nextPaper && rt.viewportMeasured) {
+        applyPaperFillCamera(rt, nextPaper, true);
+      } else {
+        callbacksRef.current.onCameraChange?.({ ...rt.camera });
+      }
     } else if (propDocument !== rt.doc) {
       // External update to same board (e.g., store updated title/background/objects)
+      const prevPaper = getEffectivePaperLayout(rt.doc.background);
+      const nextPaper = getEffectivePaperLayout(propDocument.background);
       const bgChanged =
         JSON.stringify(propDocument.background) !== JSON.stringify(rt.doc.background);
       rt.doc = { ...propDocument, camera: { ...rt.camera } };
       rt.spatialIndex.rebuild(rt.doc);
+      if (
+        nextPaper &&
+        rt.viewportMeasured &&
+        (!prevPaper ||
+          prevPaper.width !== nextPaper.width ||
+          prevPaper.height !== nextPaper.height)
+      ) {
+        applyPaperFillCamera(rt, nextPaper, true);
+      } else if (!nextPaper) {
+        rt.paperAutoFillActive = false;
+        rt.paperInitialFillApplied = false;
+      }
       scheduleRender({ bg: bgChanged, scene: true, overlay: true });
     }
-  }, [propDocument, emitHistory, scheduleRender]);
+  }, [propDocument, applyPaperFillCamera, emitHistory, scheduleRender]);
 
   React.useEffect(() => {
     if (controlledSelectedIds) {
@@ -901,17 +950,45 @@ export const CanvasViewport = React.forwardRef<
 
     const updateSize = (): void => {
       const rect = el.getBoundingClientRect();
-      const width = Math.max(1, Math.round(rect.width));
-      const height = Math.max(1, Math.round(rect.height));
+      const rawW = Math.round(rect.width);
+      const rawH = Math.round(rect.height);
+      const hasRealSize = rawW > 1 && rawH > 1;
+      const width = Math.max(1, rawW);
+      const height = Math.max(1, rawH);
       const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-      if (
-        width !== rt.viewport.width ||
-        height !== rt.viewport.height ||
-        dpr !== rt.dpr
-      ) {
+      const prevViewport = rt.viewport;
+      const sizeChanged =
+        width !== prevViewport.width ||
+        height !== prevViewport.height ||
+        dpr !== rt.dpr;
+      if (sizeChanged) {
         rt.viewport = { width, height };
         rt.dpr = dpr;
         scheduleRender({ bg: true, scene: true, overlay: true });
+      }
+      if (hasRealSize) {
+        rt.viewportMeasured = true;
+        const paper = getEffectivePaperLayout(rt.doc.background);
+        if (paper && !rt.paperInitialFillApplied) {
+          applyPaperFillCamera(rt, paper, true);
+        } else if (
+          paper &&
+          rt.paperAutoFillActive &&
+          sizeChanged &&
+          prevViewport.width !== width
+        ) {
+          const limits = {
+            minZoom: settingsRef.current.zoomBehavior.minZoom,
+            maxZoom: settingsRef.current.zoomBehavior.maxZoom,
+          };
+          const topWorldY =
+            rt.camera.y - prevViewport.height / (2 * Math.max(0.01, rt.camera.zoom));
+          const nextZoom = clampZoom(width / Math.max(1, paper.width), limits);
+          const visibleH = height / Math.max(0.01, nextZoom);
+          const nextY =
+            paper.height <= visibleH ? paper.height * 0.5 : topWorldY + visibleH * 0.5;
+          setCameraInternal({ x: 0, y: nextY, zoom: nextZoom }, true);
+        }
       }
     };
 
@@ -966,7 +1043,7 @@ export const CanvasViewport = React.forwardRef<
         rt.rafId = null;
       }
     };
-  }, [scheduleRender, syncCursor]);
+  }, [applyPaperFillCamera, scheduleRender, setCameraInternal, syncCursor]);
 
   // -------------------------------------------------------------------------
   // Imperative CanvasController API
@@ -992,6 +1069,7 @@ export const CanvasViewport = React.forwardRef<
       zoomIn(factor = 1.25) {
         const rt = runtimeRef.current;
         if (!rt) return;
+        rt.paperAutoFillActive = false;
         const center: Point = { x: rt.viewport.width * 0.5, y: rt.viewport.height * 0.5 };
         setCameraInternal(
           zoomAtScreenPoint(rt.camera, center, rt.camera.zoom * factor, rt.viewport, getLimits()),
@@ -1002,6 +1080,7 @@ export const CanvasViewport = React.forwardRef<
       zoomOut(factor = 1.25) {
         const rt = runtimeRef.current;
         if (!rt) return;
+        rt.paperAutoFillActive = false;
         const center: Point = { x: rt.viewport.width * 0.5, y: rt.viewport.height * 0.5 };
         setCameraInternal(
           zoomAtScreenPoint(rt.camera, center, rt.camera.zoom / factor, rt.viewport, getLimits()),
@@ -1012,6 +1091,7 @@ export const CanvasViewport = React.forwardRef<
       zoomTo(zoom: number, anchorScreenPoint?: Point) {
         const rt = runtimeRef.current;
         if (!rt) return;
+        rt.paperAutoFillActive = false;
         const anchor = anchorScreenPoint ?? {
           x: rt.viewport.width * 0.5,
           y: rt.viewport.height * 0.5,
@@ -1025,6 +1105,7 @@ export const CanvasViewport = React.forwardRef<
       fitToContent(paddingPx = 64) {
         const rt = runtimeRef.current;
         if (!rt) return;
+        rt.paperAutoFillActive = false;
         const paper = getEffectivePaperLayout(rt.doc.background);
         const contentBounds = computeDocumentBounds(rt.doc, 0);
         const paperBounds = paper ? getPaperTotalBounds(paper) : null;
@@ -1051,6 +1132,7 @@ export const CanvasViewport = React.forwardRef<
       zoomToSelection(paddingPx = 72) {
         const rt = runtimeRef.current;
         if (!rt || rt.selectedIds.length === 0) return;
+        rt.paperAutoFillActive = false;
         const bounds = computeSelectionBounds(rt.doc, rt.selectedIds);
         if (!bounds) return;
         setCameraInternal(
@@ -1062,7 +1144,16 @@ export const CanvasViewport = React.forwardRef<
       resetView() {
         const rt = runtimeRef.current;
         const paper = rt ? getEffectivePaperLayout(rt.doc.background) : null;
-        setCameraInternal(paper ? getInitialPaperCamera(paper) : resetCamera(), true);
+        if (rt && paper) {
+          if (rt.viewportMeasured) {
+            applyPaperFillCamera(rt, paper, true);
+          } else {
+            rt.paperAutoFillActive = true;
+            setCameraInternal(getInitialPaperCamera(paper), true);
+          }
+          return;
+        }
+        setCameraInternal(resetCamera(), true);
       },
 
       panToWorld(point: Point) {
@@ -1470,19 +1561,24 @@ export const CanvasViewport = React.forwardRef<
           !options?.replace && before.type === after.type,
         );
         commitCommand(cmd, { refreshBg: true });
-        if (before.layoutMode !== 'paper' && after.layoutMode === 'paper') {
-          const nextPaper = getEffectivePaperLayout(after);
-          if (nextPaper) {
-            const total = getPaperTotalBounds(nextPaper);
-            const outside =
-              rt.camera.x < total.x - 120 ||
-              rt.camera.x > total.x + total.width + 120 ||
-              rt.camera.y < total.y - 120 ||
-              rt.camera.y > total.y + total.height + 120;
-            if (outside) {
-              setCameraInternal(getInitialPaperCamera(nextPaper), true);
-            }
+        const prevPaper = getEffectivePaperLayout(before);
+        const nextPaper = getEffectivePaperLayout(after);
+        if (
+          nextPaper &&
+          (!prevPaper ||
+            prevPaper.width !== nextPaper.width ||
+            prevPaper.height !== nextPaper.height)
+        ) {
+          if (rt.viewportMeasured) {
+            applyPaperFillCamera(rt, nextPaper, true);
+          } else {
+            rt.paperAutoFillActive = true;
+            rt.paperInitialFillApplied = false;
+            setCameraInternal(getInitialPaperCamera(nextPaper), true);
           }
+        } else if (!nextPaper) {
+          rt.paperAutoFillActive = false;
+          rt.paperInitialFillApplied = false;
         }
       },
 
@@ -1550,6 +1646,7 @@ export const CanvasViewport = React.forwardRef<
       },
     };
   }, [
+    applyPaperFillCamera,
     beginInlineEdit,
     commitCommand,
     emitHistory,
@@ -2026,6 +2123,9 @@ export const CanvasViewport = React.forwardRef<
         );
         rt.interaction.lastCenter = center;
         rt.interaction.lastDist = dist;
+        if (Math.abs(scaleRatio - 1) > 0.001) {
+          rt.paperAutoFillActive = false;
+        }
         setCameraInternal(nextCam, false);
         return;
       }
@@ -2826,6 +2926,7 @@ export const CanvasViewport = React.forwardRef<
       const anchor = settings.zoomToCursor
         ? screenPt
         : { x: rt.viewport.width * 0.5, y: rt.viewport.height * 0.5 };
+      rt.paperAutoFillActive = false;
       setCameraInternal(
         zoomAtScreenPoint(rt.camera, anchor, targetZoom, rt.viewport, {
           minZoom: settings.minZoom,

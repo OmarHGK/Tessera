@@ -13,7 +13,7 @@ import type {
   InkToolPreset,
   PressureCurve,
 } from './document';
-import { DEFAULT_BOARD_BACKGROUND } from './document';
+import { DEFAULT_BOARD_BACKGROUND, DEFAULT_PAPER_BACKGROUND } from './document';
 import type { ExportFormat, PdfOrientation, PdfPaperSize } from './export';
 import type { PenPinnedColorsMap, PenToolSettings } from './tools';
 import {
@@ -132,6 +132,7 @@ export interface AppSettings {
   penPinnedColors: PenPinnedColorsMap;
   pressureSensitivity: PressureSensitivitySettings;
   defaultBackground: BoardBackground;
+  defaultPaperBackground: BoardBackground;
   customBackgroundPresets: BackgroundPreset[];
   shortcuts: ShortcutMap;
   /** Absolute path to the local Tessera storage root (empty string = platform default). */
@@ -209,6 +210,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     smoothingStrength: 0.45,
   },
   defaultBackground: DEFAULT_BOARD_BACKGROUND,
+  defaultPaperBackground: DEFAULT_PAPER_BACKGROUND,
   customBackgroundPresets: [],
   shortcuts: DEFAULT_SHORTCUTS,
   storageLocation: '',

@@ -5,7 +5,12 @@
  * browser tests to run seamlessly without Electron while preserving exact TesseraAPI semantics.
  */
 
-import type { BoardDocument } from '../types/document';
+import {
+  DEFAULT_BOARD_BACKGROUND,
+  DEFAULT_PAPER_BACKGROUND,
+  type BoardDocument,
+  type CanvasLayoutMode,
+} from '../types/document';
 import type { ExportResult, ImportedAssetInfo } from '../types/export';
 import type {
   BackupEntry,
@@ -27,9 +32,13 @@ import {
   computeChecksumHex,
   createEmptyBoardDocument,
   createId,
+  isCompleteBoardBackground,
   normalizeBoardBackground,
+  normalizePaperTemplateBackground,
   resolveBackgroundPreset,
   resolveNotebookDefaultBackground,
+  resolveNotebookDefaultPaperBackground,
+  stripPaperLayoutFromBackground,
 } from '../utils/documentFactory';
 
 const STORAGE_KEY = 'tessera.browser.state.v1';
@@ -110,7 +119,12 @@ function createInitialSeedState(): BrowserState {
     name: 'Workspace',
     icon: 'compass',
     accentColor: '#2563EB',
-    defaultBackground: resolveBackgroundPreset('brainstorming'),
+    defaultBackground: stripPaperLayoutFromBackground(
+      resolveBackgroundPreset('brainstorming'),
+    ),
+    defaultPaperBackground: normalizePaperTemplateBackground(
+      DEFAULT_PAPER_BACKGROUND,
+    ),
     sortOrder: 0,
     collapsed: false,
     createdAt: now,
@@ -176,11 +190,47 @@ export function createBrowserTesseraAPI(
           if (parsed && Array.isArray(parsed.notebooks)) {
             parsed.notebooks = parsed.notebooks.map((nb) => {
               const normalizedBg = normalizeBoardBackground(nb.defaultBackground);
-              const { defaultBackground: _raw, ...rest } = nb;
-              return normalizedBg
-                ? { ...rest, defaultBackground: normalizedBg }
-                : rest;
+              const normalizedPaperBg = normalizeBoardBackground(
+                nb.defaultPaperBackground,
+              );
+              const {
+                defaultBackground: _raw,
+                defaultPaperBackground: _rawPaper,
+                ...rest
+              } = nb;
+              return {
+                ...rest,
+                ...(normalizedBg
+                  ? { defaultBackground: stripPaperLayoutFromBackground(normalizedBg) }
+                  : {}),
+                ...(normalizedPaperBg
+                  ? {
+                      defaultPaperBackground:
+                        normalizePaperTemplateBackground(normalizedPaperBg),
+                    }
+                  : {}),
+              };
             });
+            if (parsed.settings) {
+              const normBoard = normalizeBoardBackground(
+                parsed.settings.defaultBackground,
+                DEFAULT_BOARD_BACKGROUND,
+              );
+              const normPaper = normalizeBoardBackground(
+                parsed.settings.defaultPaperBackground,
+                DEFAULT_PAPER_BACKGROUND,
+              );
+              parsed.settings = {
+                ...DEFAULT_APP_SETTINGS,
+                ...parsed.settings,
+                defaultBackground: stripPaperLayoutFromBackground(
+                  normBoard ?? DEFAULT_BOARD_BACKGROUND,
+                ),
+                defaultPaperBackground: normalizePaperTemplateBackground(
+                  normPaper ?? DEFAULT_PAPER_BACKGROUND,
+                ),
+              };
+            }
             return parsed;
           }
         }
@@ -257,16 +307,31 @@ export function createBrowserTesseraAPI(
 
       async createNotebook(input) {
         const now = new Date().toISOString();
-        const resolvedDefaultBackground = input.defaultBackground
-          ? (normalizeBoardBackground(input.defaultBackground) ?? {
-              ...state.settings.defaultBackground,
-            })
-          : input.defaultPresetId
-            ? resolveBackgroundPreset(
-                input.defaultPresetId,
-                state.settings.customBackgroundPresets,
-              )
-            : { ...state.settings.defaultBackground };
+        const resolvedDefaultBackground = stripPaperLayoutFromBackground(
+          input.defaultBackground
+            ? (normalizeBoardBackground(input.defaultBackground) ?? {
+                ...state.settings.defaultBackground,
+              })
+            : input.defaultPresetId
+              ? resolveBackgroundPreset(
+                  input.defaultPresetId,
+                  state.settings.customBackgroundPresets,
+                )
+              : { ...state.settings.defaultBackground },
+        );
+
+        const resolvedDefaultPaperBackground = normalizePaperTemplateBackground(
+          input.defaultPaperBackground
+            ? (normalizeBoardBackground(input.defaultPaperBackground) ?? {
+                ...state.settings.defaultPaperBackground,
+              })
+            : input.defaultPaperPresetId
+              ? resolveBackgroundPreset(
+                  input.defaultPaperPresetId,
+                  state.settings.customBackgroundPresets,
+                )
+              : { ...state.settings.defaultPaperBackground },
+        );
 
         const notebook: Notebook = {
           id: createId(),
@@ -274,6 +339,7 @@ export function createBrowserTesseraAPI(
           icon: input.icon ?? 'book',
           accentColor: input.accentColor ?? '#2563EB',
           defaultBackground: resolvedDefaultBackground,
+          defaultPaperBackground: resolvedDefaultPaperBackground,
           sortOrder: state.notebooks.length,
           collapsed: false,
           createdAt: now,
@@ -286,20 +352,31 @@ export function createBrowserTesseraAPI(
           ...(notebook.defaultBackground
             ? { defaultBackground: { ...notebook.defaultBackground } }
             : {}),
+          ...(notebook.defaultPaperBackground
+            ? { defaultPaperBackground: structuredClone(notebook.defaultPaperBackground) }
+            : {}),
         };
       },
 
       async updateNotebook(id, patch) {
         const nb = state.notebooks.find((n) => n.id === id);
         if (!nb) throw new Error(`Notebook not found: ${id}`);
-        const { defaultBackground, ...otherFields } = patch;
+        const { defaultBackground, defaultPaperBackground, ...otherFields } = patch;
         Object.assign(nb, otherFields, { updatedAt: new Date().toISOString() });
         if (defaultBackground === null) {
           delete nb.defaultBackground;
         } else if (defaultBackground !== undefined) {
           const normalized = normalizeBoardBackground(defaultBackground);
           if (normalized) {
-            nb.defaultBackground = normalized;
+            nb.defaultBackground = stripPaperLayoutFromBackground(normalized);
+          }
+        }
+        if (defaultPaperBackground === null) {
+          delete nb.defaultPaperBackground;
+        } else if (defaultPaperBackground !== undefined) {
+          const normalized = normalizeBoardBackground(defaultPaperBackground);
+          if (normalized) {
+            nb.defaultPaperBackground = normalizePaperTemplateBackground(normalized);
           }
         }
         commit();
@@ -307,6 +384,9 @@ export function createBrowserTesseraAPI(
           ...nb,
           ...(nb.defaultBackground
             ? { defaultBackground: { ...nb.defaultBackground } }
+            : {}),
+          ...(nb.defaultPaperBackground
+            ? { defaultPaperBackground: structuredClone(nb.defaultPaperBackground) }
             : {}),
         };
       },
@@ -397,10 +477,19 @@ export function createBrowserTesseraAPI(
       async createBoard(input) {
         const now = new Date().toISOString();
         const notebook = state.notebooks.find((n) => n.id === input.notebookId);
-        const notebookDefaultBackground = resolveNotebookDefaultBackground(
-          notebook,
-          state.settings.defaultBackground,
-        );
+        const effectiveMode: CanvasLayoutMode =
+          input.layoutMode ??
+          (input.background?.layoutMode === 'paper' ? 'paper' : 'infinite');
+        const notebookDefaultBackground =
+          effectiveMode === 'paper'
+            ? resolveNotebookDefaultPaperBackground(
+                notebook,
+                state.settings.defaultPaperBackground,
+              )
+            : resolveNotebookDefaultBackground(
+                notebook,
+                state.settings.defaultBackground,
+              );
         const doc = createEmptyBoardDocument({
           title: input.title,
           background: input.background,
@@ -854,6 +943,9 @@ export function createBrowserTesseraAPI(
         if (state.settings.defaultBackground.backgroundImageAssetId) {
           referenced.add(state.settings.defaultBackground.backgroundImageAssetId);
         }
+        if (state.settings.defaultPaperBackground?.backgroundImageAssetId) {
+          referenced.add(state.settings.defaultPaperBackground.backgroundImageAssetId);
+        }
         for (const preset of state.settings.customBackgroundPresets) {
           if (preset.background.backgroundImageAssetId) {
             referenced.add(preset.background.backgroundImageAssetId);
@@ -862,6 +954,9 @@ export function createBrowserTesseraAPI(
         for (const nb of state.notebooks) {
           if (nb.defaultBackground?.backgroundImageAssetId) {
             referenced.add(nb.defaultBackground.backgroundImageAssetId);
+          }
+          if (nb.defaultPaperBackground?.backgroundImageAssetId) {
+            referenced.add(nb.defaultPaperBackground.backgroundImageAssetId);
           }
         }
         for (const doc of Object.values(state.documents)) {
@@ -895,10 +990,31 @@ export function createBrowserTesseraAPI(
       },
 
       async update(patch) {
-        state.settings = deepMerge(
+        const merged = deepMerge(
           state.settings as unknown as Record<string, unknown>,
           patch as unknown as DeepPartial<Record<string, unknown>>,
         ) as unknown as AppSettings;
+        if (isCompleteBoardBackground(patch.defaultBackground)) {
+          merged.defaultBackground = stripPaperLayoutFromBackground(
+            JSON.parse(JSON.stringify(patch.defaultBackground)),
+          );
+        }
+        if (isCompleteBoardBackground(patch.defaultPaperBackground)) {
+          merged.defaultPaperBackground = normalizePaperTemplateBackground(
+            JSON.parse(JSON.stringify(patch.defaultPaperBackground)),
+          );
+        }
+        merged.defaultBackground = stripPaperLayoutFromBackground(
+          normalizeBoardBackground(merged.defaultBackground, DEFAULT_BOARD_BACKGROUND) ??
+            DEFAULT_BOARD_BACKGROUND,
+        );
+        merged.defaultPaperBackground = normalizePaperTemplateBackground(
+          normalizeBoardBackground(
+            merged.defaultPaperBackground,
+            DEFAULT_PAPER_BACKGROUND,
+          ) ?? DEFAULT_PAPER_BACKGROUND,
+        );
+        state.settings = merged;
         commit();
         return JSON.parse(JSON.stringify(state.settings)) as AppSettings;
       },
@@ -989,7 +1105,7 @@ export function createBrowserTesseraAPI(
       async getInfo() {
         return {
           platform: 'web',
-          appVersion: '0.1.2',
+          appVersion: '0.1.3',
           storageLocation: state.settings.storageLocation,
           isPackaged: false,
           runtime: 'browser',

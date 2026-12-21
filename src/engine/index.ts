@@ -13,7 +13,7 @@
  * - 3-layer React `<CanvasViewport />` component & imperative `CanvasController`
  */
 
-export const ENGINE_VERSION = '0.1.2';
+export const ENGINE_VERSION = '0.1.3';
 
 // Public types
 export type {
@@ -184,6 +184,7 @@ export {
 // Fixed-Margin Paper Layout Helpers
 export {
   getEffectivePaperLayout,
+  getPaperFillCamera,
   getPaperPageRects,
   getPaperTotalBounds,
   isPaperBackground,

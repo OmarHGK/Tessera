@@ -11,7 +11,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { BoardDocument } from '../../src/types/document';
+import type { BoardDocument, CanvasLayoutMode } from '../../src/types/document';
 import type { ExportResult } from '../../src/types/export';
 import type {
   BackupEntry,
@@ -33,8 +33,12 @@ import {
 import {
   createEmptyBoardDocument,
   createId,
+  isCompleteBoardBackground,
+  normalizePaperTemplateBackground,
   resolveBackgroundPreset,
   resolveNotebookDefaultBackground,
+  resolveNotebookDefaultPaperBackground,
+  stripPaperLayoutFromBackground,
 } from '../../src/utils/documentFactory';
 import type { StorageService, StorageServiceInitOptions } from '../types';
 import { AssetStore } from './assetStore';
@@ -357,7 +361,10 @@ export async function createStorageService(
       name: 'Workspace',
       icon: 'compass',
       accentColor: '#2563EB',
-      defaultBackground: { ...settings.defaultBackground },
+      defaultBackground: stripPaperLayoutFromBackground(settings.defaultBackground),
+      defaultPaperBackground: normalizePaperTemplateBackground(
+        settings.defaultPaperBackground,
+      ),
       sortOrder: 0,
       collapsed: false,
       createdAt: now,
@@ -468,16 +475,31 @@ export async function createStorageService(
     async createNotebook(input) {
       assertOpen();
       const now = new Date().toISOString();
-      const resolvedDefaultBackground = input.defaultBackground
-        ? (validateNotebookDefaultBackground(input.defaultBackground) ?? {
-            ...settings.defaultBackground,
-          })
-        : input.defaultPresetId
-          ? resolveBackgroundPreset(
-              input.defaultPresetId,
-              settings.customBackgroundPresets,
-            )
-          : { ...settings.defaultBackground };
+      const resolvedDefaultBackground = stripPaperLayoutFromBackground(
+        input.defaultBackground
+          ? (validateNotebookDefaultBackground(input.defaultBackground) ?? {
+              ...settings.defaultBackground,
+            })
+          : input.defaultPresetId
+            ? resolveBackgroundPreset(
+                input.defaultPresetId,
+                settings.customBackgroundPresets,
+              )
+            : { ...settings.defaultBackground },
+      );
+
+      const resolvedDefaultPaperBackground = normalizePaperTemplateBackground(
+        input.defaultPaperBackground
+          ? (validateNotebookDefaultBackground(input.defaultPaperBackground) ?? {
+              ...settings.defaultPaperBackground,
+            })
+          : input.defaultPaperPresetId
+            ? resolveBackgroundPreset(
+                input.defaultPaperPresetId,
+                settings.customBackgroundPresets,
+              )
+            : { ...settings.defaultPaperBackground },
+      );
 
       const notebook: Notebook = {
         id: createId(),
@@ -485,6 +507,7 @@ export async function createStorageService(
         icon: input.icon ?? 'book',
         accentColor: input.accentColor ?? '#2563EB',
         defaultBackground: resolvedDefaultBackground,
+        defaultPaperBackground: resolvedDefaultPaperBackground,
         sortOrder: db.getNextNotebookSortOrder(),
         collapsed: false,
         createdAt: now,
@@ -503,7 +526,11 @@ export async function createStorageService(
       const existing = db.getNotebook(id);
       if (!existing) throw new Error(`Notebook not found: ${id}`);
 
-      const { defaultBackground: existingDefaultBg, ...restExisting } = existing;
+      const {
+        defaultBackground: existingDefaultBg,
+        defaultPaperBackground: existingDefaultPaperBg,
+        ...restExisting
+      } = existing;
       let nextDefaultBackground = existingDefaultBg;
       if (patch.defaultBackground === null) {
         nextDefaultBackground = undefined;
@@ -512,7 +539,19 @@ export async function createStorageService(
           patch.defaultBackground,
         );
         if (validated) {
-          nextDefaultBackground = validated;
+          nextDefaultBackground = stripPaperLayoutFromBackground(validated);
+        }
+      }
+
+      let nextDefaultPaperBackground = existingDefaultPaperBg;
+      if (patch.defaultPaperBackground === null) {
+        nextDefaultPaperBackground = undefined;
+      } else if (patch.defaultPaperBackground !== undefined) {
+        const validated = validateNotebookDefaultBackground(
+          patch.defaultPaperBackground,
+        );
+        if (validated) {
+          nextDefaultPaperBackground = normalizePaperTemplateBackground(validated);
         }
       }
 
@@ -520,6 +559,9 @@ export async function createStorageService(
         ...restExisting,
         ...(nextDefaultBackground
           ? { defaultBackground: nextDefaultBackground }
+          : {}),
+        ...(nextDefaultPaperBackground
+          ? { defaultPaperBackground: nextDefaultPaperBackground }
           : {}),
         ...(patch.name !== undefined
           ? { name: patch.name.trim() || existing.name }
@@ -835,10 +877,19 @@ export async function createStorageService(
       }
 
       const now = new Date().toISOString();
-      const notebookDefaultBackground = resolveNotebookDefaultBackground(
-        notebook,
-        settings.defaultBackground,
-      );
+      const effectiveMode: CanvasLayoutMode =
+        input.layoutMode ??
+        (input.background?.layoutMode === 'paper' ? 'paper' : 'infinite');
+      const notebookDefaultBackground =
+        effectiveMode === 'paper'
+          ? resolveNotebookDefaultPaperBackground(
+              notebook,
+              settings.defaultPaperBackground,
+            )
+          : resolveNotebookDefaultBackground(
+              notebook,
+              settings.defaultBackground,
+            );
       const doc = createEmptyBoardDocument({
         title: input.title,
         background: input.background,
@@ -1537,6 +1588,9 @@ export async function createStorageService(
       if (settings.defaultBackground.backgroundImageAssetId) {
         referenced.add(settings.defaultBackground.backgroundImageAssetId);
       }
+      if (settings.defaultPaperBackground?.backgroundImageAssetId) {
+        referenced.add(settings.defaultPaperBackground.backgroundImageAssetId);
+      }
       for (const preset of settings.customBackgroundPresets) {
         if (preset.background.backgroundImageAssetId) {
           referenced.add(preset.background.backgroundImageAssetId);
@@ -1545,6 +1599,9 @@ export async function createStorageService(
       for (const nb of db.listNotebooks()) {
         if (nb.defaultBackground?.backgroundImageAssetId) {
           referenced.add(nb.defaultBackground.backgroundImageAssetId);
+        }
+        if (nb.defaultPaperBackground?.backgroundImageAssetId) {
+          referenced.add(nb.defaultPaperBackground.backgroundImageAssetId);
         }
       }
 
@@ -1592,6 +1649,16 @@ export async function createStorageService(
           settings as unknown as Record<string, unknown>,
           sanitizedPatch,
         );
+        // Replace complete background templates atomically so stale optional fields
+        // (majorGridColor, marginOffset) do not leak across presets.
+        if (isCompleteBoardBackground(sanitizedPatch.defaultBackground)) {
+          merged.defaultBackground = structuredClone(sanitizedPatch.defaultBackground);
+        }
+        if (isCompleteBoardBackground(sanitizedPatch.defaultPaperBackground)) {
+          merged.defaultPaperBackground = structuredClone(
+            sanitizedPatch.defaultPaperBackground,
+          );
+        }
         const normalized = normalizeSettings(merged, storageRoot);
         settings = await saveSettingsToDisk(storageRoot, normalized);
         return structuredClone(settings);

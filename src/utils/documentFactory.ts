@@ -9,6 +9,7 @@ import {
   BUILT_IN_BACKGROUND_PRESETS,
   DEFAULT_BOARD_BACKGROUND,
   DEFAULT_CAMERA,
+  DEFAULT_PAPER_BACKGROUND,
   DOCUMENT_SCHEMA_VERSION,
   type BackgroundPreset,
   type BackgroundTexture,
@@ -24,6 +25,8 @@ import {
   createPaperLayout,
   getInitialPaperCamera,
   normalizePaperLayout,
+  normalizePaperTemplateBackground,
+  stripPaperLayoutFromBackground,
 } from './paperLayout';
 
 export {
@@ -37,11 +40,14 @@ export {
   findPaperPageAtPoint,
   getEffectivePaperLayout,
   getInitialPaperCamera,
+  getPaperFillCamera,
   getPaperPageRects,
   getPaperTotalBounds,
   isPaperBackground,
   normalizePaperLayout,
+  normalizePaperTemplateBackground,
   resolvePaperSizeDimensions,
+  stripPaperLayoutFromBackground,
   type PaperPageRect,
 } from './paperLayout';
 
@@ -239,10 +245,38 @@ export function resolveNotebookDefaultBackground(
   notebook: { defaultBackground?: BoardBackground } | null | undefined,
   appDefault: BoardBackground = DEFAULT_BOARD_BACKGROUND,
 ): BoardBackground {
-  if (notebook?.defaultBackground) {
-    return { ...notebook.defaultBackground };
-  }
-  return { ...appDefault };
+  const source = notebook?.defaultBackground ?? appDefault;
+  return stripPaperLayoutFromBackground(source);
+}
+
+export function resolveNotebookDefaultPaperBackground(
+  notebook: { defaultPaperBackground?: BoardBackground } | null | undefined,
+  appDefaultPaper: BoardBackground = DEFAULT_PAPER_BACKGROUND,
+): BoardBackground {
+  const source = notebook?.defaultPaperBackground ?? appDefaultPaper;
+  return normalizePaperTemplateBackground(source);
+}
+
+export function areBoardBackgroundSurfacesEqual(
+  a: BoardBackground | null | undefined,
+  b: BoardBackground | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  return areBoardBackgroundsEqual(
+    stripPaperLayoutFromBackground(a),
+    stripPaperLayoutFromBackground(b),
+  );
+}
+
+export function arePaperTemplatesEqual(
+  a: BoardBackground | null | undefined,
+  b: BoardBackground | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  return areBoardBackgroundsEqual(
+    normalizePaperTemplateBackground(a),
+    normalizePaperTemplateBackground(b),
+  );
 }
 
 export function areBoardBackgroundsEqual(
@@ -373,6 +407,7 @@ export function createEmptyBoardDocument(
     (background.layoutMode === 'paper' ? 'paper' : 'infinite');
 
   if (effectiveLayoutMode === 'paper') {
+    const wasAlreadyPaper = background.layoutMode === 'paper';
     const paper = createPaperLayout({
       ...(background.paper ?? {}),
       ...(options.paper ?? {}),
@@ -381,11 +416,12 @@ export function createEmptyBoardDocument(
       ...background,
       layoutMode: 'paper',
       paper,
-      marginGuides: options.background?.marginGuides ?? true,
+      marginGuides:
+        options.background?.marginGuides ??
+        (wasAlreadyPaper ? background.marginGuides : true),
     };
   } else if (options.layoutMode === 'infinite') {
-    const { paper: _dropPaper, layoutMode: _dropMode, ...infiniteBg } = background;
-    background = infiniteBg;
+    background = stripPaperLayoutFromBackground(background);
   }
 
   const isPaper = background.layoutMode === 'paper' && Boolean(background.paper);

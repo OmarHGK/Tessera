@@ -180,7 +180,7 @@ export function ViewportControls() {
             >
               <span className="flex items-center gap-2">
                 <RotateCcw size={13} className="text-[var(--text-secondary)]" />
-                <span>Reset to 100%</span>
+                <span>{paper ? 'Zoom to Fill' : 'Reset to 100%'}</span>
               </span>
               <Kbd>Ctrl+0</Kbd>
             </button>

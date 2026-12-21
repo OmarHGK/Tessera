@@ -36,6 +36,8 @@ export interface Notebook {
   accentColor: string;
   /** Default board surface template applied to newly created boards in this notebook. */
   defaultBackground?: BoardBackground;
+  /** Default fixed-margin paper template applied to newly created papers in this notebook. */
+  defaultPaperBackground?: BoardBackground;
   sortOrder: number;
   collapsed?: boolean;
   createdAt: string;
@@ -107,6 +109,10 @@ export interface CreateNotebookInput {
   defaultBackground?: BoardBackground;
   /** Optional preset ID to initialize this notebook's default board template. */
   defaultPresetId?: string;
+  /** Optional explicit default fixed-margin paper template for papers created inside this notebook. */
+  defaultPaperBackground?: BoardBackground;
+  /** Optional preset ID to initialize this notebook's default paper template. */
+  defaultPaperPresetId?: string;
 }
 
 export interface UpdateNotebookInput {
@@ -115,6 +121,8 @@ export interface UpdateNotebookInput {
   accentColor?: string;
   /** Set/update the notebook's default board template, or pass null to inherit app default. */
   defaultBackground?: BoardBackground | null;
+  /** Set/update the notebook's default paper template, or pass null to inherit app default. */
+  defaultPaperBackground?: BoardBackground | null;
   collapsed?: boolean;
   sortOrder?: number;
 }

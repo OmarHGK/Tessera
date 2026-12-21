@@ -22,6 +22,7 @@ import type {
   NotebookIcon,
   Section,
 } from '../../src/types/library';
+import { normalizePaperTemplateBackground } from '../../src/utils/paperLayout';
 import { validateNotebookDefaultBackground } from './validation';
 
 export interface StoredAssetRecord extends ImportedAssetInfo {
@@ -73,9 +74,19 @@ function parseDefaultBackgroundJson(raw: unknown): BoardBackground | undefined {
   }
 }
 
+function parseDefaultPaperBackgroundJson(
+  raw: unknown,
+): BoardBackground | undefined {
+  const parsed = parseDefaultBackgroundJson(raw);
+  return parsed ? normalizePaperTemplateBackground(parsed) : undefined;
+}
+
 function mapNotebookRow(row: Record<string, unknown>): Notebook {
   const defaultBackground = parseDefaultBackgroundJson(
     row.default_background_json,
+  );
+  const defaultPaperBackground = parseDefaultPaperBackgroundJson(
+    row.default_paper_background_json,
   );
   return {
     id: asString(row.id),
@@ -83,6 +94,7 @@ function mapNotebookRow(row: Record<string, unknown>): Notebook {
     icon: (asString(row.icon, 'book') as NotebookIcon),
     accentColor: asString(row.accent_color, '#2563EB'),
     ...(defaultBackground ? { defaultBackground } : {}),
+    ...(defaultPaperBackground ? { defaultPaperBackground } : {}),
     sortOrder: asNumber(row.sort_order),
     collapsed: asNumber(row.collapsed) !== 0,
     createdAt: asString(row.created_at),
@@ -232,6 +244,7 @@ export class StorageDatabase {
         icon TEXT NOT NULL DEFAULT 'book',
         accent_color TEXT NOT NULL DEFAULT '#2563EB',
         default_background_json TEXT,
+        default_paper_background_json TEXT,
         sort_order INTEGER NOT NULL DEFAULT 0,
         collapsed INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
@@ -318,6 +331,16 @@ export class StorageDatabase {
     if (!hasDefaultBgColumn) {
       this.db.exec(
         'ALTER TABLE notebooks ADD COLUMN default_background_json TEXT',
+      );
+    }
+
+    // Backward-compatible migration: add default_paper_background_json to legacy notebooks tables
+    const hasDefaultPaperBgColumn = notebookColumns.some(
+      (col) => asString(col.name) === 'default_paper_background_json',
+    );
+    if (!hasDefaultPaperBgColumn) {
+      this.db.exec(
+        'ALTER TABLE notebooks ADD COLUMN default_paper_background_json TEXT',
       );
     }
 
@@ -438,8 +461,8 @@ export class StorageDatabase {
   insertNotebook(notebook: Notebook): void {
     this.db
       .prepare(
-        `INSERT INTO notebooks (id, name, icon, accent_color, default_background_json, sort_order, collapsed, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO notebooks (id, name, icon, accent_color, default_background_json, default_paper_background_json, sort_order, collapsed, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         notebook.id,
@@ -448,6 +471,9 @@ export class StorageDatabase {
         notebook.accentColor,
         notebook.defaultBackground
           ? JSON.stringify(notebook.defaultBackground)
+          : null,
+        notebook.defaultPaperBackground
+          ? JSON.stringify(notebook.defaultPaperBackground)
           : null,
         notebook.sortOrder,
         notebook.collapsed ? 1 : 0,
@@ -460,7 +486,7 @@ export class StorageDatabase {
     this.db
       .prepare(
         `UPDATE notebooks
-         SET name = ?, icon = ?, accent_color = ?, default_background_json = ?, sort_order = ?, collapsed = ?, updated_at = ?
+         SET name = ?, icon = ?, accent_color = ?, default_background_json = ?, default_paper_background_json = ?, sort_order = ?, collapsed = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -469,6 +495,9 @@ export class StorageDatabase {
         notebook.accentColor,
         notebook.defaultBackground
           ? JSON.stringify(notebook.defaultBackground)
+          : null,
+        notebook.defaultPaperBackground
+          ? JSON.stringify(notebook.defaultPaperBackground)
           : null,
         notebook.sortOrder,
         notebook.collapsed ? 1 : 0,

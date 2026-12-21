@@ -1,5 +1,5 @@
 import { BookmarkCheck, Check, ImagePlus, Plus, RotateCcw, Trash2 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { getTesseraAPI } from '../../services/tesseraClient';
 import { getCanvasController } from '../../store/canvasBridge';
 import { useLibraryStore } from '../../store/libraryStore';
@@ -20,8 +20,11 @@ import {
 } from '../../types/document';
 import {
   areBoardBackgroundsEqual,
+  areBoardBackgroundSurfacesEqual,
+  arePaperTemplatesEqual,
   describeBoardBackground,
   resolveNotebookDefaultBackground,
+  resolveNotebookDefaultPaperBackground,
 } from '../../utils/documentFactory';
 import {
   MAX_PAPER_PAGES,
@@ -30,6 +33,7 @@ import {
   createPaperLayout,
   detectPaperMarginPreset,
   getEffectivePaperLayout,
+  normalizePaperTemplateBackground,
   resolvePaperSizeDimensions,
 } from '../../utils/paperLayout';
 import { NotebookIconGlyph } from '../common/NotebookIconGlyph';
@@ -83,14 +87,10 @@ export function PresetThumbnail({
   className?: string;
 }) {
   const isPaper = bg.layoutMode === 'paper';
-  return (
-    <svg
-      viewBox="0 0 64 36"
-      preserveAspectRatio="none"
-      className={`${className} rounded-[4px] border border-black/15 dark:border-white/15`}
-      aria-hidden="true"
-    >
-      {isPaper && <rect width="64" height="36" fill="#D5D9E0" />}
+  const rawClipId = useId();
+  const clipId = `paper-clip-${rawClipId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const content = (
+    <>
       <rect
         x={isPaper ? 19 : 0}
         y={isPaper ? 2 : 0}
@@ -146,15 +146,37 @@ export function PresetThumbnail({
       )}
       {bg.marginGuides && (
         <line
-          x1="14"
-          y1="0"
-          x2="14"
-          y2="36"
+          x1={isPaper ? 24 : 14}
+          y1={isPaper ? 2 : 0}
+          x2={isPaper ? 24 : 14}
+          y2={isPaper ? 34 : 36}
           stroke={bg.marginColor}
           strokeOpacity={0.75}
           strokeWidth="0.8"
         />
       )}
+    </>
+  );
+
+  return (
+    <svg
+      viewBox="0 0 64 36"
+      preserveAspectRatio="none"
+      className={`${className} rounded-[4px] border border-black/15 dark:border-white/15`}
+      aria-hidden="true"
+    >
+      {isPaper && (
+        <>
+          <defs>
+            <clipPath id={clipId}>
+              <rect x="19" y="2" width="26" height="32" />
+            </clipPath>
+          </defs>
+          <rect width="64" height="36" fill="#D5D9E0" />
+          <g clipPath={`url(#${clipId})`}>{content}</g>
+        </>
+      )}
+      {!isPaper && content}
     </svg>
   );
 }
@@ -174,9 +196,15 @@ export function SurfaceInspector() {
   const setNotebookDefaultBackground = useLibraryStore(
     (s) => s.setNotebookDefaultBackground,
   );
+  const setNotebookDefaultPaperBackground = useLibraryStore(
+    (s) => s.setNotebookDefaultPaperBackground,
+  );
 
   const appDefaultBackground = useSettingsStore(
     (s) => s.settings.defaultBackground,
+  );
+  const appDefaultPaperBackground = useSettingsStore(
+    (s) => s.settings.defaultPaperBackground,
   );
   const customPresets = useSettingsStore(
     (s) => s.settings.customBackgroundPresets,
@@ -226,14 +254,19 @@ export function SurfaceInspector() {
 
   const bg = activeDocument.background;
   const activePaper = getEffectivePaperLayout(bg);
-  const notebookDefaultBg = resolveNotebookDefaultBackground(
-    parentNotebook,
-    appDefaultBackground,
-  );
-  const matchesNotebookDefault = areBoardBackgroundsEqual(
-    bg,
-    notebookDefaultBg,
-  );
+  const isPaperDoc = Boolean(activePaper);
+  const notebookDefaultBg = isPaperDoc
+    ? resolveNotebookDefaultPaperBackground(
+        parentNotebook,
+        appDefaultPaperBackground,
+      )
+    : resolveNotebookDefaultBackground(
+        parentNotebook,
+        appDefaultBackground,
+      );
+  const matchesNotebookDefault = isPaperDoc
+    ? arePaperTemplatesEqual(bg, notebookDefaultBg)
+    : areBoardBackgroundsEqual(bg, notebookDefaultBg);
   const notebookDefaultLabel = describeBoardBackground(
     notebookDefaultBg,
     customPresets,
@@ -244,13 +277,26 @@ export function SurfaceInspector() {
     if (!parentNotebook || updatingNotebookDefault) return;
     setUpdatingNotebookDefault(true);
     try {
-      await setNotebookDefaultBackground(parentNotebook.id, { ...bg });
-      addToast({
-        kind: 'success',
-        title: `Default template updated for "${parentNotebook.name}"`,
-        description: `New boards in "${parentNotebook.name}" will use ${currentBoardLabel}.`,
-        durationMs: 3000,
-      });
+      if (isPaperDoc) {
+        await setNotebookDefaultPaperBackground(
+          parentNotebook.id,
+          normalizePaperTemplateBackground(bg),
+        );
+        addToast({
+          kind: 'success',
+          title: `Default paper template updated for "${parentNotebook.name}"`,
+          description: `New papers in "${parentNotebook.name}" will use ${currentBoardLabel}.`,
+          durationMs: 3000,
+        });
+      } else {
+        await setNotebookDefaultBackground(parentNotebook.id, { ...bg });
+        addToast({
+          kind: 'success',
+          title: `Default template updated for "${parentNotebook.name}"`,
+          description: `New boards in "${parentNotebook.name}" will use ${currentBoardLabel}.`,
+          durationMs: 3000,
+        });
+      }
     } catch (err) {
       addToast({
         kind: 'error',
@@ -263,14 +309,25 @@ export function SurfaceInspector() {
   };
 
   const handleResetToNotebookDefault = () => {
+    const resetBg: BoardBackground =
+      isPaperDoc && activePaper
+        ? {
+            ...notebookDefaultBg,
+            layoutMode: 'paper',
+            paper: {
+              ...(notebookDefaultBg.paper ?? createPaperLayout()),
+              pageCount: activePaper.pageCount,
+            },
+          }
+        : { ...notebookDefaultBg };
     const controller = getCanvasController();
     if (controller) {
-      controller.updateBackground(
-        { ...notebookDefaultBg },
-        { label: 'Reset to Notebook Default', replace: true },
-      );
+      controller.updateBackground(resetBg, {
+        label: isPaperDoc ? 'Reset to Paper Default' : 'Reset to Notebook Default',
+        replace: true,
+      });
     } else {
-      setActiveBoardBackground({ ...notebookDefaultBg });
+      setActiveBoardBackground(resetBg);
     }
   };
 
@@ -286,15 +343,26 @@ export function SurfaceInspector() {
   const applyPreset = (preset: BackgroundPreset) => {
     const controller = getCanvasController();
     // Applying a preset updates ONLY board.background — NEVER alters canvas objects!
-    // Preserve fixed paper mode & margins when switching ruling/surface on a Paper document.
+    // Preserve fixed paper mode & page count when switching ruling/surface on a Paper document.
     const nextBg: BoardBackground = activePaper
-      ? {
-          ...preset.background,
-          presetId: preset.id,
-          layoutMode: 'paper',
-          paper: { ...activePaper, margins: { ...activePaper.margins } },
-          marginGuides: true,
-        }
+      ? preset.background.layoutMode === 'paper' && preset.background.paper
+        ? {
+            ...preset.background,
+            presetId: preset.id,
+            layoutMode: 'paper',
+            paper: {
+              ...preset.background.paper,
+              margins: { ...preset.background.paper.margins },
+              pageCount: activePaper.pageCount,
+            },
+          }
+        : {
+            ...preset.background,
+            presetId: preset.id,
+            layoutMode: 'paper',
+            paper: { ...activePaper, margins: { ...activePaper.margins } },
+            marginGuides: true,
+          }
       : { ...preset.background, presetId: preset.id };
     if (controller) {
       controller.updateBackground(nextBg, {
@@ -434,7 +502,13 @@ export function SurfaceInspector() {
                   : 'border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
               }`}
             >
-              {matchesNotebookDefault ? 'Notebook Default' : 'Board Override'}
+              {matchesNotebookDefault
+                ? isPaperDoc
+                  ? 'Paper Default'
+                  : 'Notebook Default'
+                : isPaperDoc
+                  ? 'Paper Override'
+                  : 'Board Override'}
             </span>
           </div>
 
@@ -442,7 +516,7 @@ export function SurfaceInspector() {
             <PresetThumbnail bg={notebookDefaultBg} className="h-8 w-14 shrink-0" />
             <div className="min-w-0 flex-1">
               <div className="text-[10.5px] text-[var(--text-tertiary)]">
-                Default for new boards
+                {isPaperDoc ? 'Default for new papers' : 'Default for new boards'}
               </div>
               <div className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
                 {notebookDefaultLabel}
@@ -453,7 +527,11 @@ export function SurfaceInspector() {
           {!matchesNotebookDefault ? (
             <div className="space-y-1.5 pt-0.5">
               <p className="text-[10.5px] leading-snug text-[var(--text-tertiary)]">
-                This board uses <span className="font-medium text-[var(--text-secondary)]">{currentBoardLabel}</span>. Other boards and new boards in this notebook remain unaffected.
+                {isPaperDoc ? 'This paper uses ' : 'This board uses '}
+                <span className="font-medium text-[var(--text-secondary)]">{currentBoardLabel}</span>.{' '}
+                {isPaperDoc
+                  ? 'Other papers, boards, and new papers in this notebook remain unaffected.'
+                  : 'Other boards and new boards in this notebook remain unaffected.'}
               </p>
               <div className="flex items-center gap-1.5">
                 <button
@@ -463,7 +541,9 @@ export function SurfaceInspector() {
                   className="inline-flex flex-1 items-center justify-center gap-1 rounded-[5px] bg-[var(--accent-primary)] px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-60"
                 >
                   <BookmarkCheck size={12} />
-                  <span>Set as Notebook Default</span>
+                  <span>
+                    {isPaperDoc ? 'Set as Paper Default' : 'Set as Notebook Default'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -689,12 +769,21 @@ export function SurfaceInspector() {
 
         <div className="grid grid-cols-2 gap-1.5">
           {allPresets.map((preset) => {
-            const isActive =
-              bg.presetId === preset.id ||
-              areBoardBackgroundsEqual(bg, preset.background);
+            const presetIsPaper = preset.background.layoutMode === 'paper';
+            const isActive = isPaperDoc
+              ? presetIsPaper
+                ? arePaperTemplatesEqual(bg, preset.background)
+                : bg.presetId === preset.id ||
+                  areBoardBackgroundSurfacesEqual(bg, preset.background)
+              : bg.presetId === preset.id ||
+                areBoardBackgroundsEqual(bg, preset.background);
             const isNotebookDefaultPreset =
               Boolean(parentNotebook) &&
-              areBoardBackgroundsEqual(preset.background, notebookDefaultBg);
+              (isPaperDoc
+                ? presetIsPaper
+                  ? arePaperTemplatesEqual(preset.background, notebookDefaultBg)
+                  : areBoardBackgroundSurfacesEqual(preset.background, notebookDefaultBg)
+                : areBoardBackgroundsEqual(preset.background, notebookDefaultBg));
             return (
               <div
                 key={preset.id}

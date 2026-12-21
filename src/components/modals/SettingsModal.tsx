@@ -21,10 +21,20 @@ import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import {
   BUILT_IN_BACKGROUND_PRESETS,
+  PAPER_MARGIN_PRESETS,
   type InkToolPreset,
+  type PaperMarginPreset,
+  type PaperOrientation,
+  type PaperSizePreset,
 } from '../../types/document';
 import type { ExportFormat, PdfOrientation, PdfPaperSize } from '../../types/export';
 import type { AppTheme, ShortcutAction } from '../../types/settings';
+import {
+  createPaperLayout,
+  detectPaperMarginPreset,
+  normalizePaperTemplateBackground,
+  stripPaperLayoutFromBackground,
+} from '../../utils/paperLayout';
 import { PressureCurveEditor } from '../common/PressureCurveEditor';
 import {
   Kbd,
@@ -420,9 +430,10 @@ export function SettingsModal() {
                   <SectionHeader title="Default New Board Surface" />
                   <label className="block space-y-1">
                     <span className="text-[11.5px] text-[var(--text-secondary)]">
-                      Preset applied when creating a new board
+                      Preset applied when creating a new infinite board
                     </span>
                     <select
+                      aria-label="Default new board surface"
                       value={settings.defaultBackground.presetId ?? 'brainstorming'}
                       onChange={(e) => {
                         const found = allBgPresets.find(
@@ -430,7 +441,9 @@ export function SettingsModal() {
                         );
                         if (found) {
                           void updateSettings({
-                            defaultBackground: { ...found.background },
+                            defaultBackground: stripPaperLayoutFromBackground(
+                              found.background,
+                            ),
                           });
                         }
                       }}
@@ -443,6 +456,135 @@ export function SettingsModal() {
                       ))}
                     </select>
                   </label>
+
+                  {(() => {
+                    const paperDefault = normalizePaperTemplateBackground(
+                      settings.defaultPaperBackground,
+                    );
+                    const paperCfg = paperDefault.paper ?? createPaperLayout();
+                    const marginPreset = detectPaperMarginPreset(paperCfg.margins);
+                    return (
+                      <div className="space-y-2.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+                        <SectionHeader title="Default New Paper Surface" />
+                        <label className="block space-y-1">
+                          <span className="text-[11.5px] text-[var(--text-secondary)]">
+                            Preset applied when creating a new fixed-margin paper
+                          </span>
+                          <select
+                            aria-label="Default new paper surface"
+                            value={paperDefault.presetId ?? 'lecture-notes'}
+                            onChange={(e) => {
+                              const found = allBgPresets.find(
+                                (p) => p.id === e.target.value,
+                              );
+                              if (found) {
+                                void updateSettings({
+                                  defaultPaperBackground:
+                                    normalizePaperTemplateBackground({
+                                      ...found.background,
+                                      layoutMode: 'paper',
+                                      paper: paperCfg,
+                                    }),
+                                });
+                              }
+                            }}
+                            className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+                          >
+                            {allBgPresets.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({p.background.type})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+                              Paper Size
+                            </span>
+                            <select
+                              aria-label="Default paper size"
+                              value={paperCfg.size}
+                              onChange={(e) =>
+                                void updateSettings({
+                                  defaultPaperBackground:
+                                    normalizePaperTemplateBackground({
+                                      ...paperDefault,
+                                      paper: createPaperLayout({
+                                        size: e.target.value as PaperSizePreset,
+                                        orientation: paperCfg.orientation,
+                                        margins: paperCfg.margins,
+                                      }),
+                                    }),
+                                })
+                              }
+                              className="h-7 w-full rounded-[5px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[11.5px] uppercase text-[var(--text-primary)] outline-none"
+                            >
+                              <option value="a4">A4</option>
+                              <option value="letter">Letter</option>
+                              <option value="b5">B5</option>
+                              <option value="a5">A5</option>
+                            </select>
+                          </div>
+                          <div>
+                            <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+                              Orientation
+                            </span>
+                            <select
+                              aria-label="Default paper orientation"
+                              value={paperCfg.orientation}
+                              onChange={(e) =>
+                                void updateSettings({
+                                  defaultPaperBackground:
+                                    normalizePaperTemplateBackground({
+                                      ...paperDefault,
+                                      paper: createPaperLayout({
+                                        size: paperCfg.size,
+                                        orientation: e.target
+                                          .value as PaperOrientation,
+                                        margins: paperCfg.margins,
+                                      }),
+                                    }),
+                                })
+                              }
+                              className="h-7 w-full rounded-[5px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none"
+                            >
+                              <option value="portrait">Portrait</option>
+                              <option value="landscape">Landscape</option>
+                            </select>
+                          </div>
+                          <div>
+                            <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+                              Margins
+                            </span>
+                            <select
+                              aria-label="Default paper margins"
+                              value={marginPreset === 'custom' ? 'standard' : marginPreset}
+                              onChange={(e) => {
+                                const mp = e.target.value as PaperMarginPreset;
+                                void updateSettings({
+                                  defaultPaperBackground:
+                                    normalizePaperTemplateBackground({
+                                      ...paperDefault,
+                                      paper: createPaperLayout({
+                                        size: paperCfg.size,
+                                        orientation: paperCfg.orientation,
+                                        margins: { ...PAPER_MARGIN_PRESETS[mp] },
+                                      }),
+                                    }),
+                                });
+                              }}
+                              className="h-7 w-full rounded-[5px] border border-[var(--border-default)] bg-[var(--surface-input)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none"
+                            >
+                              <option value="narrow">Narrow</option>
+                              <option value="standard">Standard</option>
+                              <option value="wide">Wide</option>
+                            </select>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <SliderField
                     label="Autosave Debounce Interval"

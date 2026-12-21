@@ -296,12 +296,67 @@ export function getPaperTotalBounds(paper: PaperLayoutConfig): Bounds {
   };
 }
 
-export function getInitialPaperCamera(paper: PaperLayoutConfig): Camera {
+export function getPaperFillCamera(
+  paper: PaperLayoutConfig,
+  viewport: { width: number; height: number },
+  limits?: { minZoom?: number; maxZoom?: number },
+): Camera {
+  if (!viewport || viewport.width <= 1 || viewport.height <= 1) {
+    return {
+      x: 0,
+      y: Math.min(paper.height * 0.5, 390),
+      zoom: 1,
+    };
+  }
+  const minZoom = limits?.minZoom ?? 0.05;
+  const maxZoom = limits?.maxZoom ?? 16.0;
+  const rawZoom = viewport.width / Math.max(1, paper.width);
+  const zoom = Number.isFinite(rawZoom)
+    ? Math.max(minZoom, Math.min(maxZoom, rawZoom))
+    : 1;
+  const visibleWorldHeight = viewport.height / Math.max(0.01, zoom);
+  const y =
+    paper.height <= visibleWorldHeight
+      ? paper.height * 0.5
+      : visibleWorldHeight * 0.5;
+  return { x: 0, y, zoom };
+}
+
+export function getInitialPaperCamera(
+  paper: PaperLayoutConfig,
+  viewport?: { width: number; height: number },
+  limits?: { minZoom?: number; maxZoom?: number },
+): Camera {
+  if (viewport && viewport.width > 1 && viewport.height > 1) {
+    return getPaperFillCamera(paper, viewport, limits);
+  }
   return {
     x: 0,
     y: Math.min(paper.height * 0.5, 390),
     zoom: 1,
   };
+}
+
+export function normalizePaperTemplateBackground(
+  bg: BoardBackground,
+): BoardBackground {
+  const paper = createPaperLayout({
+    ...(bg.paper ?? {}),
+    pageCount: 1,
+  });
+  return {
+    ...bg,
+    layoutMode: 'paper',
+    paper,
+    marginGuides: typeof bg.marginGuides === 'boolean' ? bg.marginGuides : true,
+  };
+}
+
+export function stripPaperLayoutFromBackground(
+  bg: BoardBackground,
+): BoardBackground {
+  const { layoutMode: _mode, paper: _paper, ...rest } = bg;
+  return { ...rest };
 }
 
 export function findPaperPageAtPoint(

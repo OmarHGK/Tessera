@@ -1,6 +1,10 @@
 import { create } from 'zustand';
 import { getTesseraAPI } from '../services/tesseraClient';
 import type { BoardBackground } from '../types/document';
+import {
+  normalizePaperTemplateBackground,
+  stripPaperLayoutFromBackground,
+} from '../utils/paperLayout';
 import type {
   BoardMeta,
   CreateBoardInput,
@@ -52,6 +56,10 @@ export interface LibraryStoreState {
   setNotebookDefaultBackground: (
     notebookId: string,
     defaultBackground: BoardBackground | null,
+  ) => Promise<Notebook>;
+  setNotebookDefaultPaperBackground: (
+    notebookId: string,
+    defaultPaperBackground: BoardBackground | null,
   ) => Promise<Notebook>;
   deleteNotebook: (id: string) => Promise<void>;
   reorderNotebooks: (orderedIds: string[]) => Promise<void>;
@@ -197,7 +205,20 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
 
   setNotebookDefaultBackground: async (notebookId, defaultBackground) => {
     return get().updateNotebook(notebookId, {
-      defaultBackground: defaultBackground ? { ...defaultBackground } : null,
+      defaultBackground: defaultBackground
+        ? stripPaperLayoutFromBackground(defaultBackground)
+        : null,
+    });
+  },
+
+  setNotebookDefaultPaperBackground: async (
+    notebookId,
+    defaultPaperBackground,
+  ) => {
+    return get().updateNotebook(notebookId, {
+      defaultPaperBackground: defaultPaperBackground
+        ? normalizePaperTemplateBackground(defaultPaperBackground)
+        : null,
     });
   },
 

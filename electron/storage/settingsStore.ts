@@ -6,6 +6,10 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  DEFAULT_BOARD_BACKGROUND,
+  DEFAULT_PAPER_BACKGROUND,
+} from '../../src/types/document';
 import type { DeepPartial } from '../../src/types/ipc';
 import {
   DEFAULT_APP_SETTINGS,
@@ -13,6 +17,11 @@ import {
   type AppSettings,
 } from '../../src/types/settings';
 import { sanitizePenPinnedColors } from '../../src/types/tools';
+import {
+  normalizeBoardBackground,
+  normalizePaperTemplateBackground,
+  stripPaperLayoutFromBackground,
+} from '../../src/utils/documentFactory';
 import {
   formatFilenameTimestamp,
   pathExists,
@@ -57,8 +66,23 @@ export function normalizeSettings(
       ) as unknown as AppSettings)
     : defaults;
 
+  const normalizedBoardDefault = normalizeBoardBackground(
+    merged.defaultBackground,
+    DEFAULT_BOARD_BACKGROUND,
+  );
+  const normalizedPaperDefault = normalizeBoardBackground(
+    merged.defaultPaperBackground,
+    DEFAULT_PAPER_BACKGROUND,
+  );
+
   return {
     ...merged,
+    defaultBackground: stripPaperLayoutFromBackground(
+      normalizedBoardDefault ?? DEFAULT_BOARD_BACKGROUND,
+    ),
+    defaultPaperBackground: normalizePaperTemplateBackground(
+      normalizedPaperDefault ?? DEFAULT_PAPER_BACKGROUND,
+    ),
     penPinnedColors: sanitizePenPinnedColors(merged.penPinnedColors),
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     storageLocation: path.resolve(storageRoot),

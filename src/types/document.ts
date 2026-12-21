@@ -637,6 +637,16 @@ export const DEFAULT_BOARD_BACKGROUND: BoardBackground = {
   ...BUILT_IN_BACKGROUND_PRESETS[4].background, // Brainstorming dotted neutral
 };
 
+export const DEFAULT_PAPER_BACKGROUND: BoardBackground = {
+  ...BUILT_IN_BACKGROUND_PRESETS[3].background, // Lecture Notes ruled cotton paper
+  marginGuides: true,
+  layoutMode: 'paper',
+  paper: {
+    ...DEFAULT_PAPER_LAYOUT,
+    margins: { ...DEFAULT_PAPER_LAYOUT.margins },
+  },
+};
+
 export const DEFAULT_CAMERA: Camera = {
   x: 0,
   y: 0,

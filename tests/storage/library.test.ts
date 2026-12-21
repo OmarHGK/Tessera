@@ -922,4 +922,125 @@ describe('Tessera Storage — Directory Layout, Library CRUD, Moves & Search', (
     expect(loadedDoc.document.background.paper?.size).toBe('a4');
     expect(loadedDoc.document.background.paper?.pageCount).toBe(2);
   });
+
+  it('persists separate default_background_json and default_paper_background_json per notebook, protects paper template assets, and migrates legacy DBs', async () => {
+    const { storageRoot, userDataPath } = await createTempEnv();
+    await fs.mkdir(path.join(storageRoot, 'Library', 'legacy-sep-nb'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(storageRoot, 'Settings'), { recursive: true });
+
+    const dbPath = path.join(storageRoot, 'tessera.db');
+    const legacyDb = new DatabaseSync(dbPath);
+    const now = new Date().toISOString();
+    legacyDb.exec(`
+      CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO schema_meta (key, value) VALUES ('schema_version', '1'), ('seeded', '1');
+      CREATE TABLE notebooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL DEFAULT 'book',
+        accent_color TEXT NOT NULL DEFAULT '#2563EB',
+        default_background_json TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        collapsed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO notebooks (id, name, icon, accent_color, sort_order, collapsed, created_at, updated_at)
+      VALUES ('legacy-sep-nb', 'Legacy', 'book', '#2563EB', 0, 0, '${now}', '${now}');
+    `);
+    legacyDb.close();
+
+    const svc = await openStorage(storageRoot, userDataPath);
+    const settings = await svc.settings.get();
+    const tree1 = await svc.library.getTree();
+    const legacyNb = tree1.notebooks.find((n) => n.notebook.id === 'legacy-sep-nb')?.notebook;
+    expect(legacyNb?.defaultPaperBackground).toBeUndefined();
+
+    // Legacy notebook falls back to app settings.defaultPaperBackground for new papers
+    const fallbackPaper = await svc.library.createBoard({
+      notebookId: 'legacy-sep-nb',
+      title: 'Fallback Paper',
+      layoutMode: 'paper',
+    });
+    expect((await svc.board.load(fallbackPaper.id)).document.background).toMatchObject({
+      layoutMode: 'paper',
+      type: settings.defaultPaperBackground.type,
+    });
+
+    // Create notebook with distinct board & paper templates
+    const blueprint = BUILT_IN_BACKGROUND_PRESETS.find((p) => p.id === 'dark-blueprint')!.background;
+    const engineering = BUILT_IN_BACKGROUND_PRESETS.find((p) => p.id === 'engineering')!.background;
+    const nb = await svc.library.createNotebook({
+      name: 'Separate Templates NB',
+      defaultBackground: blueprint,
+      defaultPaperBackground: {
+        ...engineering,
+        layoutMode: 'paper',
+        paper: {
+          size: 'letter',
+          orientation: 'landscape',
+          width: 1056,
+          height: 816,
+          margins: { top: 44, right: 36, bottom: 44, left: 52 },
+          pageCount: 4, // must normalize to 1 when stored as a template
+          pageGap: 40,
+        },
+      },
+    });
+    expect(nb.defaultBackground?.type).toBe('blueprint');
+    expect(nb.defaultPaperBackground?.layoutMode).toBe('paper');
+    expect(nb.defaultPaperBackground?.paper?.pageCount).toBe(1);
+
+    await svc.close();
+    const reopened = await openStorage(storageRoot, userDataPath);
+    const reloadedNb = (await reopened.library.getTree()).notebooks.find(
+      (n) => n.notebook.id === nb.id,
+    )?.notebook;
+    expect(reloadedNb?.defaultBackground?.type).toBe('blueprint');
+    expect(reloadedNb?.defaultPaperBackground?.type).toBe('engineering');
+    expect(reloadedNb?.defaultPaperBackground?.paper?.size).toBe('letter');
+    expect(reloadedNb?.defaultPaperBackground?.paper?.orientation).toBe('landscape');
+    expect(reloadedNb?.defaultPaperBackground?.paper?.pageCount).toBe(1);
+
+    const newBoard = await reopened.library.createBoard({
+      notebookId: nb.id,
+      title: 'Infinite Board',
+      layoutMode: 'infinite',
+    });
+    const newPaper = await reopened.library.createBoard({
+      notebookId: nb.id,
+      title: 'Fixed Paper',
+      layoutMode: 'paper',
+    });
+    expect((await reopened.board.load(newBoard.id)).document.background.type).toBe('blueprint');
+    expect((await reopened.board.load(newBoard.id)).document.background.layoutMode).toBeUndefined();
+    expect((await reopened.board.load(newPaper.id)).document.background).toMatchObject({
+      layoutMode: 'paper',
+      type: 'engineering',
+      paper: { size: 'letter', orientation: 'landscape', pageCount: 1 },
+    });
+
+    // Protect background image assets referenced only by defaultPaperBackground
+    const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const asset = await reopened.assets.importFromBuffer({
+      data: fakePng,
+      fileName: 'paper-bg.png',
+      mimeType: 'image/png',
+    });
+    await reopened.library.updateNotebook(nb.id, {
+      defaultPaperBackground: {
+        ...engineering,
+        type: 'image',
+        layoutMode: 'paper',
+        backgroundImageAssetId: asset.assetId,
+        backgroundImageMode: 'contain',
+        backgroundImageOpacity: 0.9,
+      },
+    });
+    const cleanup = await reopened.assets.deleteUnused();
+    expect(cleanup.deletedCount).toBe(0);
+    expect(await reopened.assets.readAsBuffer(asset.assetId)).not.toBeNull();
+  });
 });

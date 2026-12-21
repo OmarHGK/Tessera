@@ -22,6 +22,7 @@ import {
   describeBoardBackground,
   getEffectivePaperLayout,
   getInitialPaperCamera,
+  getPaperFillCamera,
   getPaperPageRects,
   getPaperTotalBounds,
   normalizeBoardBackground,
@@ -135,6 +136,32 @@ describe('Fixed-Margin Notebook Paper Mode', () => {
     expect(areBoardBackgroundsEqual(paperDoc.background, { ...paperDoc.background })).toBe(true);
   });
 
+  it('computes zoom-to-fill cameras for portrait, landscape, and tall viewports', () => {
+    const a4Portrait = createPaperLayout({ size: 'a4', orientation: 'portrait', pageCount: 1 });
+    const wideVp = getPaperFillCamera(a4Portrait, { width: 1200, height: 800 });
+    expect(wideVp.x).toBe(0);
+    expect(wideVp.zoom).toBeCloseTo(1200 / a4Portrait.width, 5);
+    // Top edge of page 1 (worldY = 0) aligns flush with screenY = 0
+    const screenTopY = (0 - wideVp.y) * wideVp.zoom + 800 / 2;
+    expect(screenTopY).toBeCloseTo(0, 4);
+
+    // Tall viewport where full sheet height fits -> centered vertically
+    const tallVp = getPaperFillCamera(a4Portrait, { width: 600, height: 1400 });
+    expect(tallVp.zoom).toBeCloseTo(600 / a4Portrait.width, 5);
+    expect(tallVp.y).toBeCloseTo(a4Portrait.height * 0.5, 4);
+
+    // Landscape paper fills width cleanly
+    const a4Landscape = createPaperLayout({ size: 'a4', orientation: 'landscape', pageCount: 1 });
+    const landCam = getPaperFillCamera(a4Landscape, { width: 1400, height: 700 });
+    expect(landCam.zoom).toBeCloseTo(1400 / a4Landscape.width, 5);
+    expect(landCam.x).toBe(0);
+
+    // Unmeasured viewport falls back safely
+    expect(getPaperFillCamera(a4Portrait, { width: 1, height: 1 })).toEqual(
+      getInitialPaperCamera(a4Portrait),
+    );
+  });
+
   it('produces per-page PDF pagination and paper-aligned margin primitives for Paper documents', () => {
     const paperDoc = createEmptyBoardDocument({
       title: 'Multi-Page Notes',
@@ -212,7 +239,7 @@ describe('Fixed-Margin Notebook Paper Mode', () => {
       vi.restoreAllMocks();
     });
 
-    it('rejects strokes started outside the paper desk and clamps in-progress strokes to sheet bounds', () => {
+    it('defaults Paper to zoom-to-fill, resets to fill, rejects desk clicks, and clamps strokes to sheet bounds', () => {
       const paperDoc = createEmptyBoardDocument({
         id: 'paper-clamp-test',
         title: 'Clamped Paper',
@@ -247,6 +274,29 @@ describe('Fixed-Margin Notebook Paper Mode', () => {
         );
       });
 
+      // Paper opens zoomed to fill viewport width (1200 / 794) with top edge anchored at screenY = 0
+      const expectedFillZoom = 1200 / PAPER_SIZE_DIMENSIONS_PX.a4.width;
+      const initialCam = controllerRef.current!.getCamera();
+      expect(initialCam.zoom).toBeCloseTo(expectedFillZoom, 4);
+      expect(initialCam.x).toBe(0);
+      expect(controllerRef.current!.worldToScreen({ x: 0, y: 0 }).y).toBeCloseTo(0, 2);
+
+      // Manual zoom changes away from fill, and resetView() returns to zoom-to-fill
+      act(() => {
+        controllerRef.current!.zoomTo(0.8);
+      });
+      expect(controllerRef.current!.getCamera().zoom).toBeCloseTo(0.8, 4);
+
+      act(() => {
+        controllerRef.current!.resetView();
+      });
+      expect(controllerRef.current!.getCamera().zoom).toBeCloseTo(expectedFillZoom, 4);
+
+      // Zoom out to expose gray desk margins on left and right for desk-rejection test
+      act(() => {
+        controllerRef.current!.zoomTo(0.8);
+      });
+
       const viewport = container.querySelector('[data-tessera-viewport="true"]') as HTMLElement;
       const fire = (type: string, clientX: number, clientY: number) => {
         const ev = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
@@ -267,7 +317,7 @@ describe('Fixed-Margin Notebook Paper Mode', () => {
         });
       };
 
-      // Default mock viewport size is 1200x800, camera.x = 0 -> paper left edge is at screenX = 600 - 397 = 203.
+      // At zoom 0.8 on 1200px viewport, paper spans ~635px centered -> left edge is at screenX ~282.
       // Click on gray desk far left (clientX = 50) -> ignored, zero strokes created
       fire('pointerdown', 50, 200);
       fire('pointermove', 120, 240);
@@ -368,6 +418,154 @@ describe('Fixed-Margin Notebook Paper Mode', () => {
       expect(afterPreset?.paper?.pageCount).toBe(2);
 
       // Zero emojis anywhere in UI
+      expect(/\p{Extended_Pictographic}/u.test(container.textContent ?? '')).toBe(false);
+    });
+
+    it('keeps completely separate default templates for Boards and Papers per notebook', async () => {
+      await act(async () => {
+        root.render(<App />);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+
+      // Open Create Notebook modal
+      const newNbBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="New Notebook"]',
+      );
+      expect(newNbBtn).toBeTruthy();
+      await act(async () => {
+        newNbBtn!.click();
+      });
+      const dialog = container.querySelector('[role="dialog"][aria-label="Create Notebook"]');
+      expect(dialog).toBeTruthy();
+
+      // Board Template tab (default) -> choose Dark Blueprint
+      const blueprintBtn = Array.from(dialog!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Dark Blueprint'),
+      );
+      await act(async () => {
+        blueprintBtn!.click();
+      });
+
+      // Switch to Paper Template tab -> choose Letter, narrow margins, Mathematics
+      const paperTabBtn = Array.from(dialog!.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Paper Template',
+      );
+      expect(paperTabBtn).toBeTruthy();
+      await act(async () => {
+        paperTabBtn!.click();
+      });
+
+      const letterBtn = Array.from(dialog!.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim().toLowerCase() === 'letter',
+      );
+      const narrowBtn = Array.from(dialog!.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim().toLowerCase() === 'narrow',
+      );
+      const mathBtn = Array.from(dialog!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Mathematics'),
+      );
+      await act(async () => {
+        letterBtn!.click();
+        narrowBtn!.click();
+        mathBtn!.click();
+      });
+
+      // Create Notebook 2
+      const submitNb = Array.from(dialog!.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Create Notebook',
+      );
+      await act(async () => {
+        submitNb!.click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+
+      const nb2 = useLibraryStore
+        .getState()
+        .tree.notebooks.find((n) => n.notebook.name === 'Notebook 2')?.notebook;
+      expect(nb2?.defaultBackground?.type).toBe('blueprint');
+      expect(nb2?.defaultPaperBackground?.layoutMode).toBe('paper');
+      expect(nb2?.defaultPaperBackground?.type).toBe('graph');
+      expect(nb2?.defaultPaperBackground?.paper?.size).toBe('letter');
+      expect(nb2?.defaultPaperBackground?.paper?.margins).toEqual(PAPER_MARGIN_PRESETS.narrow);
+
+      // Create a New Board in Notebook 2 -> inherits Dark Blueprint (infinite)
+      const nb2PlusBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="New board in Notebook 2"]',
+      );
+      await act(async () => {
+        nb2PlusBtn!.click();
+      });
+      const menuBoard = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ).find((b) => b.textContent?.includes('New Board (Infinite Canvas)'));
+      await act(async () => {
+        menuBoard!.click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      const boardDoc = useWorkspaceStore.getState().activeDocument;
+      expect(boardDoc?.background.layoutMode).toBeUndefined();
+      expect(boardDoc?.background.type).toBe('blueprint');
+
+      // Create a New Paper in Notebook 2 -> inherits Mathematics (Letter, narrow margins)
+      await act(async () => {
+        nb2PlusBtn!.click();
+      });
+      const menuPaper = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ).find((b) => b.textContent?.includes('New Paper (Fixed Margins)'));
+      await act(async () => {
+        menuPaper!.click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      const paperDoc = useWorkspaceStore.getState().activeDocument;
+      expect(paperDoc?.background.layoutMode).toBe('paper');
+      expect(paperDoc?.background.type).toBe('graph');
+      expect(paperDoc?.background.paper?.size).toBe('letter');
+      expect(paperDoc?.background.paper?.margins).toEqual(PAPER_MARGIN_PRESETS.narrow);
+
+      // Open Surface Inspector -> shows Paper Default; change to Engineering + B5 and click Set as Paper Default
+      const surfaceTab = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Surface',
+      );
+      await act(async () => {
+        surfaceTab!.click();
+      });
+      expect(
+        container.querySelector('[aria-label="Notebook default template"]')?.textContent,
+      ).toContain('Paper Default');
+
+      const engBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Engineering'),
+      );
+      const b5Btn = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim().toLowerCase() === 'b5',
+      );
+      await act(async () => {
+        engBtn!.click();
+        b5Btn!.click();
+      });
+      const card = container.querySelector('[aria-label="Notebook default template"]');
+      expect(card?.textContent).toContain('Paper Override');
+      const setPaperDefaultBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Set as Paper Default'),
+      );
+      expect(setPaperDefaultBtn).toBeTruthy();
+      await act(async () => {
+        setPaperDefaultBtn!.click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+
+      // Verify Board default is untouched (still Dark Blueprint) while Paper default updated to Engineering B5
+      const updatedNb2 = useLibraryStore
+        .getState()
+        .tree.notebooks.find((n) => n.notebook.id === nb2!.id)?.notebook;
+      expect(updatedNb2?.defaultBackground?.type).toBe('blueprint');
+      expect(updatedNb2?.defaultPaperBackground?.type).toBe('engineering');
+      expect(updatedNb2?.defaultPaperBackground?.paper?.size).toBe('b5');
+
+      // Zero emojis across entire rendered UI
       expect(/\p{Extended_Pictographic}/u.test(container.textContent ?? '')).toBe(false);
     });
   });

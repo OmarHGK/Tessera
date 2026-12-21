@@ -41,9 +41,15 @@ import {
 import type { BoardMeta, Notebook, NotebookIcon, Section } from '../../types/library';
 import {
   areBoardBackgroundsEqual,
+  areBoardBackgroundSurfacesEqual,
+  arePaperTemplatesEqual,
   createPaperLayout,
   describeBoardBackground,
+  detectPaperMarginPreset,
+  normalizePaperTemplateBackground,
   resolveNotebookDefaultBackground,
+  resolveNotebookDefaultPaperBackground,
+  stripPaperLayoutFromBackground,
 } from '../../utils/documentFactory';
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu';
 import {
@@ -120,6 +126,9 @@ export function Sidebar({
   const addToast = useWorkspaceStore((s) => s.addToast);
 
   const defaultBackground = useSettingsStore((s) => s.settings.defaultBackground);
+  const defaultPaperBackground = useSettingsStore(
+    (s) => s.settings.defaultPaperBackground,
+  );
   const customBackgroundPresets = useSettingsStore(
     (s) => s.settings.customBackgroundPresets,
   );
@@ -256,6 +265,7 @@ export function Sidebar({
         icon: 'compass',
         accentColor: '#2563EB',
         defaultBackground: { ...defaultBackground },
+        defaultPaperBackground: structuredClone(defaultPaperBackground),
       });
       targetNbId = nb.id;
     }
@@ -1300,8 +1310,16 @@ export function Sidebar({
                       notebook,
                       defaultBackground,
                     );
+                    const nbDefaultPaperBg = resolveNotebookDefaultPaperBackground(
+                      notebook,
+                      defaultPaperBackground,
+                    );
                     const nbDefaultLabel = describeBoardBackground(
                       nbDefaultBg,
+                      customBackgroundPresets,
+                    );
+                    const nbDefaultPaperLabel = describeBoardBackground(
+                      nbDefaultPaperBg,
                       customBackgroundPresets,
                     );
 
@@ -1409,7 +1427,7 @@ export function Sidebar({
                                     value: notebook.name,
                                   });
                                 }}
-                                title={`${notebook.name} — Default template: ${nbDefaultLabel}`}
+                                title={`${notebook.name} — Board: ${nbDefaultLabel} · Paper: ${nbDefaultPaperLabel}`}
                                 className="truncate text-[12.5px] font-medium text-[var(--text-primary)]"
                               >
                                 {notebook.name}
@@ -1418,10 +1436,18 @@ export function Sidebar({
                           )}
 
                           <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-black/20 dark:border-white/25 group-hover:hidden"
-                            style={{ backgroundColor: nbDefaultBg.backgroundColor }}
-                            title={`Default template: ${nbDefaultLabel}`}
-                          />
+                            className="flex shrink-0 items-center gap-0.5 group-hover:hidden"
+                            title={`Board: ${nbDefaultLabel} · Paper: ${nbDefaultPaperLabel}`}
+                          >
+                            <span
+                              className="h-2.5 w-2.5 rounded-[2px] border border-black/20 dark:border-white/25"
+                              style={{ backgroundColor: nbDefaultBg.backgroundColor }}
+                            />
+                            <span
+                              className="h-2.5 w-2 rounded-[1.5px] border border-black/25 dark:border-white/30"
+                              style={{ backgroundColor: nbDefaultPaperBg.backgroundColor }}
+                            />
+                          </span>
 
                           <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex focus-within:flex">
                             <button
@@ -1762,44 +1788,59 @@ export function Sidebar({
             ]
           }
           appDefaultBackground={defaultBackground}
+          appDefaultPaperBackground={defaultPaperBackground}
           customPresets={customBackgroundPresets}
           onClose={() => setCreatingNotebook(false)}
-          onCreate={async (name, icon, accentColor, chosenDefaultBackground) => {
+          onCreate={async (
+            name,
+            icon,
+            accentColor,
+            chosenDefaultBackground,
+            chosenDefaultPaperBackground,
+          ) => {
             const nb = await createNotebook({
               name,
               icon,
               accentColor,
               defaultBackground: chosenDefaultBackground,
+              defaultPaperBackground: chosenDefaultPaperBackground,
             });
             setCreatingNotebook(false);
             addToast({
               kind: 'success',
               title: `Created notebook "${nb.name}"`,
-              description: `Default template: ${describeBoardBackground(chosenDefaultBackground, customBackgroundPresets)}`,
+              description: `Board: ${describeBoardBackground(chosenDefaultBackground, customBackgroundPresets)} · Paper: ${describeBoardBackground(chosenDefaultPaperBackground, customBackgroundPresets)}`,
               durationMs: 2500,
             });
           }}
         />
       )}
 
-      {/* Customize Notebook Icon, Color & Default Board Template Dialog */}
+      {/* Customize Notebook Icon, Color & Default Board/Paper Templates Dialog */}
       {customizingNotebook && (
         <NotebookCustomizeModal
           notebook={customizingNotebook}
           appDefaultBackground={defaultBackground}
+          appDefaultPaperBackground={defaultPaperBackground}
           customPresets={customBackgroundPresets}
           onClose={() => setCustomizingNotebook(null)}
-          onSave={async (icon, accentColor, chosenDefaultBackground) => {
+          onSave={async (
+            icon,
+            accentColor,
+            chosenDefaultBackground,
+            chosenDefaultPaperBackground,
+          ) => {
             await updateNotebook(customizingNotebook.id, {
               icon,
               accentColor,
               defaultBackground: chosenDefaultBackground,
+              defaultPaperBackground: chosenDefaultPaperBackground,
             });
             setCustomizingNotebook(null);
             addToast({
               kind: 'success',
               title: `Updated "${customizingNotebook.name}"`,
-              description: `Default template: ${describeBoardBackground(chosenDefaultBackground, customBackgroundPresets)}`,
+              description: `Board: ${describeBoardBackground(chosenDefaultBackground, customBackgroundPresets)} · Paper: ${describeBoardBackground(chosenDefaultPaperBackground, customBackgroundPresets)}`,
               durationMs: 2500,
             });
           }}
@@ -1812,6 +1853,7 @@ export function Sidebar({
           notebook={creatingBoardWithTemplate.notebook}
           initialLayoutMode={creatingBoardWithTemplate.initialLayoutMode ?? 'infinite'}
           appDefaultBackground={defaultBackground}
+          appDefaultPaperBackground={defaultPaperBackground}
           customPresets={customBackgroundPresets}
           onClose={() => setCreatingBoardWithTemplate(null)}
           onCreate={async (title, chosenBackground, updateNbDefault, layoutMode, paperConfig) => {
@@ -1824,15 +1866,17 @@ export function Sidebar({
                     paper: paperConfig,
                     marginGuides: true,
                   }
-                : {
-                    ...chosenBackground,
-                    layoutMode: undefined,
-                    paper: undefined,
-                  };
+                : stripPaperLayoutFromBackground(chosenBackground);
             if (updateNbDefault) {
-              await updateNotebook(notebook.id, {
-                defaultBackground: chosenBackground,
-              });
+              if (layoutMode === 'paper') {
+                await updateNotebook(notebook.id, {
+                  defaultPaperBackground: normalizePaperTemplateBackground(bgForCreate),
+                });
+              } else {
+                await updateNotebook(notebook.id, {
+                  defaultBackground: stripPaperLayoutFromBackground(chosenBackground),
+                });
+              }
             }
             setCreatingBoardWithTemplate(null);
             await handleCreateBoard(
@@ -1875,20 +1919,31 @@ function TemplatePickerGrid({
   selectedBackground,
   customPresets,
   notebookDefaultBackground,
+  previewAsPaper,
   onSelect,
 }: {
   selectedBackground: BoardBackground;
   customPresets: readonly BackgroundPreset[];
   notebookDefaultBackground?: BoardBackground;
+  previewAsPaper?: PaperLayoutConfig;
   onSelect: (bg: BoardBackground) => void;
 }) {
   const allPresets = [...BUILT_IN_BACKGROUND_PRESETS, ...customPresets];
+  const compareBg = (a: BoardBackground, b: BoardBackground) =>
+    previewAsPaper
+      ? areBoardBackgroundSurfacesEqual(a, b)
+      : areBoardBackgroundsEqual(a, b);
+  const withPreview = (bg: BoardBackground): BoardBackground =>
+    previewAsPaper
+      ? { ...bg, layoutMode: 'paper', paper: previewAsPaper }
+      : bg;
+
   const matchesAnyPreset = allPresets.some((p) =>
-    areBoardBackgroundsEqual(selectedBackground, p.background),
+    compareBg(selectedBackground, p.background),
   );
   const notebookDefaultMatchesAnyPreset = notebookDefaultBackground
     ? allPresets.some((p) =>
-        areBoardBackgroundsEqual(notebookDefaultBackground, p.background),
+        compareBg(notebookDefaultBackground, p.background),
       )
     : true;
 
@@ -1899,25 +1954,27 @@ function TemplatePickerGrid({
           type="button"
           onClick={() => onSelect({ ...notebookDefaultBackground })}
           className={`rounded-[7px] border p-1.5 text-left transition-colors ${
-            areBoardBackgroundsEqual(selectedBackground, notebookDefaultBackground)
+            compareBg(selectedBackground, notebookDefaultBackground)
               ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
               : 'border-[var(--border-subtle)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]'
           }`}
         >
           <div className="relative">
-            <PresetThumbnail bg={notebookDefaultBackground} />
+            <PresetThumbnail bg={withPreview(notebookDefaultBackground)} />
             <span className="pointer-events-none absolute top-1 left-1 rounded-[3px] bg-[var(--surface-elevated)]/90 px-1 py-[1px] text-[9px] font-semibold text-[var(--accent-primary)]">
               Notebook Default
             </span>
           </div>
           <div className="mt-1 flex items-center justify-between gap-1">
             <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
-              {describeBoardBackground(notebookDefaultBackground, customPresets)}
+              {describeBoardBackground(
+                previewAsPaper
+                  ? stripPaperLayoutFromBackground(notebookDefaultBackground)
+                  : notebookDefaultBackground,
+                customPresets,
+              )}
             </span>
-            {areBoardBackgroundsEqual(
-              selectedBackground,
-              notebookDefaultBackground,
-            ) && (
+            {compareBg(selectedBackground, notebookDefaultBackground) && (
               <Check size={11} className="shrink-0 text-[var(--accent-primary)]" />
             )}
           </div>
@@ -1925,32 +1982,31 @@ function TemplatePickerGrid({
       )}
       {!matchesAnyPreset &&
         (!notebookDefaultBackground ||
-          !areBoardBackgroundsEqual(
-            selectedBackground,
-            notebookDefaultBackground,
-          )) && (
+          !compareBg(selectedBackground, notebookDefaultBackground)) && (
           <button
             type="button"
             onClick={() => onSelect({ ...selectedBackground })}
             className="rounded-[7px] border border-[var(--accent-primary)] bg-[var(--accent-soft)] p-1.5 text-left transition-colors"
           >
-            <PresetThumbnail bg={selectedBackground} />
+            <PresetThumbnail bg={withPreview(selectedBackground)} />
             <div className="mt-1 flex items-center justify-between gap-1">
               <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
-                {describeBoardBackground(selectedBackground, customPresets)}
+                {describeBoardBackground(
+                  previewAsPaper
+                    ? stripPaperLayoutFromBackground(selectedBackground)
+                    : selectedBackground,
+                  customPresets,
+                )}
               </span>
               <Check size={11} className="shrink-0 text-[var(--accent-primary)]" />
             </div>
           </button>
         )}
       {allPresets.map((preset) => {
-        const isSelected = areBoardBackgroundsEqual(
-          selectedBackground,
-          preset.background,
-        );
-        const isNbDefault =
-          Boolean(notebookDefaultBackground) &&
-          areBoardBackgroundsEqual(preset.background, notebookDefaultBackground);
+        const isSelected = compareBg(selectedBackground, preset.background);
+        const isNbDefault = notebookDefaultBackground
+          ? compareBg(preset.background, notebookDefaultBackground)
+          : false;
         return (
           <button
             key={preset.id}
@@ -1964,7 +2020,7 @@ function TemplatePickerGrid({
             }`}
           >
             <div className="relative">
-              <PresetThumbnail bg={preset.background} />
+              <PresetThumbnail bg={withPreview(preset.background)} />
               {isNbDefault && (
                 <span className="pointer-events-none absolute top-1 left-1 rounded-[3px] bg-[var(--surface-elevated)]/90 px-1 py-[1px] text-[9px] font-semibold text-[var(--accent-primary)]">
                   Default
@@ -1986,10 +2042,102 @@ function TemplatePickerGrid({
   );
 }
 
+function PaperFormatMiniControls({
+  size,
+  orientation,
+  marginPreset,
+  onSizeChange,
+  onOrientationChange,
+  onMarginPresetChange,
+}: {
+  size: PaperSizePreset;
+  orientation: PaperOrientation;
+  marginPreset: PaperMarginPreset | 'custom';
+  onSizeChange: (sz: PaperSizePreset) => void;
+  onOrientationChange: (ori: PaperOrientation) => void;
+  onMarginPresetChange: (mp: PaperMarginPreset) => void;
+}) {
+  return (
+    <div className="space-y-2.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5">
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+            Paper Size
+          </span>
+          <div className="grid grid-cols-4 gap-1">
+            {(['a4', 'letter', 'b5', 'a5'] as const).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                onClick={() => onSizeChange(sz)}
+                className={`rounded-[4px] border py-1 text-[10.5px] font-medium uppercase transition-colors ${
+                  size === sz
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                {sz}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div>
+          <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
+            Orientation
+          </span>
+          <div className="grid grid-cols-2 gap-1">
+            {(['portrait', 'landscape'] as const).map((ori) => (
+              <button
+                key={ori}
+                type="button"
+                onClick={() => onOrientationChange(ori)}
+                className={`rounded-[4px] border py-1 text-[10.5px] font-medium capitalize transition-colors ${
+                  orientation === ori
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                {ori}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div>
+        <div className="mb-1 flex items-center justify-between">
+          <span className="text-[10.5px] font-medium text-[var(--text-secondary)]">
+            Margins
+          </span>
+          {marginPreset === 'custom' && (
+            <span className="text-[10px] text-[var(--text-tertiary)]">Custom</span>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {(['narrow', 'standard', 'wide'] as const).map((mp) => (
+            <button
+              key={mp}
+              type="button"
+              onClick={() => onMarginPresetChange(mp)}
+              className={`rounded-[4px] border py-1 text-[10.5px] font-medium capitalize transition-colors ${
+                marginPreset === mp
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                  : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+              }`}
+            >
+              {mp}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function NotebookCreateModal({
   defaultName,
   defaultColor,
   appDefaultBackground,
+  appDefaultPaperBackground,
   customPresets,
   onClose,
   onCreate,
@@ -1997,6 +2145,7 @@ function NotebookCreateModal({
   defaultName: string;
   defaultColor: string;
   appDefaultBackground: BoardBackground;
+  appDefaultPaperBackground: BoardBackground;
   customPresets: readonly BackgroundPreset[];
   onClose: () => void;
   onCreate: (
@@ -2004,17 +2153,30 @@ function NotebookCreateModal({
     icon: NotebookIcon,
     accentColor: string,
     defaultBackground: BoardBackground,
+    defaultPaperBackground: BoardBackground,
   ) => Promise<void>;
 }) {
   const [name, setName] = useState(defaultName);
   const [icon, setIcon] = useState<NotebookIcon>('book');
   const [color, setColor] = useState<string>(defaultColor);
-  const [templateBg, setTemplateBg] = useState<BoardBackground>({
-    ...appDefaultBackground,
-  });
+  const [templateTab, setTemplateTab] = useState<'board' | 'paper'>('board');
+  const [boardTemplateBg, setBoardTemplateBg] = useState<BoardBackground>(() =>
+    stripPaperLayoutFromBackground(appDefaultBackground),
+  );
+  const [paperTemplateBg, setPaperTemplateBg] = useState<BoardBackground>(() =>
+    normalizePaperTemplateBackground(appDefaultPaperBackground),
+  );
+  const paperCfg = paperTemplateBg.paper ?? createPaperLayout();
+  const paperMarginPreset = detectPaperMarginPreset(paperCfg.margins);
 
   const handleSubmit = () => {
-    void onCreate(name.trim() || defaultName, icon, color, templateBg);
+    void onCreate(
+      name.trim() || defaultName,
+      icon,
+      color,
+      stripPaperLayoutFromBackground(boardTemplateBg),
+      normalizePaperTemplateBackground(paperTemplateBg),
+    );
   };
 
   return (
@@ -2025,7 +2187,7 @@ function NotebookCreateModal({
       aria-modal="true"
       aria-label="Create Notebook"
     >
-      <div className="w-full max-w-[400px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
+      <div className="w-full max-w-[420px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
           <div className="flex items-center gap-2">
             <NotebookIconGlyph icon={icon} color={color} size={15} />
@@ -2063,23 +2225,125 @@ function NotebookCreateModal({
             />
           </label>
 
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
-                Default Board Template
+                Default Templates
               </span>
-              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                {describeBoardBackground(templateBg, customPresets)}
+              <div className="inline-flex rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-subtle)] p-0.5">
+                <button
+                  type="button"
+                  aria-pressed={templateTab === 'board'}
+                  onClick={() => setTemplateTab('board')}
+                  className={`rounded-[4px] px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                    templateTab === 'board'
+                      ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-2xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Board Template
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={templateTab === 'paper'}
+                  onClick={() => setTemplateTab('paper')}
+                  className={`rounded-[4px] px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                    templateTab === 'paper'
+                      ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-2xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Paper Template
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--text-tertiary)]">
+              <span>
+                Board:{' '}
+                <strong className="font-medium text-[var(--text-secondary)]">
+                  {describeBoardBackground(boardTemplateBg, customPresets)}
+                </strong>
+              </span>
+              <span>·</span>
+              <span>
+                Paper:{' '}
+                <strong className="font-medium text-[var(--text-secondary)]">
+                  {describeBoardBackground(paperTemplateBg, customPresets)}
+                </strong>
               </span>
             </div>
-            <p className="mb-2 text-[11px] text-[var(--text-tertiary)]">
-              Every new board in this notebook starts with this template unless overridden.
-            </p>
-            <TemplatePickerGrid
-              selectedBackground={templateBg}
-              customPresets={customPresets}
-              onSelect={setTemplateBg}
-            />
+
+            {templateTab === 'board' ? (
+              <TemplatePickerGrid
+                selectedBackground={boardTemplateBg}
+                customPresets={customPresets}
+                onSelect={(bg) =>
+                  setBoardTemplateBg(stripPaperLayoutFromBackground(bg))
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
+                <PaperFormatMiniControls
+                  size={paperCfg.size}
+                  orientation={paperCfg.orientation}
+                  marginPreset={paperMarginPreset}
+                  onSizeChange={(sz) =>
+                    setPaperTemplateBg((prev) => {
+                      const cur = prev.paper ?? createPaperLayout();
+                      return normalizePaperTemplateBackground({
+                        ...prev,
+                        paper: createPaperLayout({
+                          size: sz,
+                          orientation: cur.orientation,
+                          margins: cur.margins,
+                        }),
+                      });
+                    })
+                  }
+                  onOrientationChange={(ori) =>
+                    setPaperTemplateBg((prev) => {
+                      const cur = prev.paper ?? createPaperLayout();
+                      return normalizePaperTemplateBackground({
+                        ...prev,
+                        paper: createPaperLayout({
+                          size: cur.size,
+                          orientation: ori,
+                          margins: cur.margins,
+                        }),
+                      });
+                    })
+                  }
+                  onMarginPresetChange={(mp) =>
+                    setPaperTemplateBg((prev) => {
+                      const cur = prev.paper ?? createPaperLayout();
+                      return normalizePaperTemplateBackground({
+                        ...prev,
+                        paper: createPaperLayout({
+                          size: cur.size,
+                          orientation: cur.orientation,
+                          margins: { ...PAPER_MARGIN_PRESETS[mp] },
+                        }),
+                      });
+                    })
+                  }
+                />
+                <TemplatePickerGrid
+                  selectedBackground={paperTemplateBg}
+                  customPresets={customPresets}
+                  previewAsPaper={paperCfg}
+                  onSelect={(bg) =>
+                    setPaperTemplateBg((prev) =>
+                      normalizePaperTemplateBackground({
+                        ...bg,
+                        layoutMode: 'paper',
+                        paper: prev.paper ?? createPaperLayout(),
+                      }),
+                    )
+                  }
+                />
+              </div>
+            )}
           </div>
 
           <div>
@@ -2150,29 +2414,42 @@ function NotebookCreateModal({
 function NotebookCustomizeModal({
   notebook,
   appDefaultBackground,
+  appDefaultPaperBackground,
   customPresets,
   onClose,
   onSave,
 }: {
   notebook: Notebook;
   appDefaultBackground: BoardBackground;
+  appDefaultPaperBackground: BoardBackground;
   customPresets: readonly BackgroundPreset[];
   onClose: () => void;
   onSave: (
     icon: NotebookIcon,
     accentColor: string,
     defaultBackground: BoardBackground,
+    defaultPaperBackground: BoardBackground,
   ) => Promise<void>;
 }) {
   const [icon, setIcon] = useState<NotebookIcon>(notebook.icon);
   const [color, setColor] = useState<string>(notebook.accentColor);
-  const initialDefaultBg = resolveNotebookDefaultBackground(
+  const [templateTab, setTemplateTab] = useState<'board' | 'paper'>('board');
+  const initialDefaultBoardBg = resolveNotebookDefaultBackground(
     notebook,
     appDefaultBackground,
   );
-  const [templateBg, setTemplateBg] = useState<BoardBackground>({
-    ...initialDefaultBg,
+  const initialDefaultPaperBg = resolveNotebookDefaultPaperBackground(
+    notebook,
+    appDefaultPaperBackground,
+  );
+  const [boardTemplateBg, setBoardTemplateBg] = useState<BoardBackground>({
+    ...initialDefaultBoardBg,
   });
+  const [paperTemplateBg, setPaperTemplateBg] = useState<BoardBackground>(() =>
+    normalizePaperTemplateBackground(initialDefaultPaperBg),
+  );
+  const paperCfg = paperTemplateBg.paper ?? createPaperLayout();
+  const paperMarginPreset = detectPaperMarginPreset(paperCfg.margins);
 
   return (
     <div
@@ -2182,7 +2459,7 @@ function NotebookCustomizeModal({
       aria-modal="true"
       aria-label={`Customize ${notebook.name}`}
     >
-      <div className="w-full max-w-[400px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
+      <div className="w-full max-w-[420px] rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)]">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
           <div className="flex items-center gap-2">
             <NotebookIconGlyph icon={icon} color={color} size={15} />
@@ -2201,24 +2478,127 @@ function NotebookCustomizeModal({
         </div>
 
         <div className="space-y-4 p-4">
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
-                Default Board Template
+                Default Templates
               </span>
-              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                {describeBoardBackground(templateBg, customPresets)}
+              <div className="inline-flex rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-subtle)] p-0.5">
+                <button
+                  type="button"
+                  aria-pressed={templateTab === 'board'}
+                  onClick={() => setTemplateTab('board')}
+                  className={`rounded-[4px] px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                    templateTab === 'board'
+                      ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-2xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Board Template
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={templateTab === 'paper'}
+                  onClick={() => setTemplateTab('paper')}
+                  className={`rounded-[4px] px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                    templateTab === 'paper'
+                      ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-2xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Paper Template
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--text-tertiary)]">
+              <span>
+                Board:{' '}
+                <strong className="font-medium text-[var(--text-secondary)]">
+                  {describeBoardBackground(boardTemplateBg, customPresets)}
+                </strong>
+              </span>
+              <span>·</span>
+              <span>
+                Paper:{' '}
+                <strong className="font-medium text-[var(--text-secondary)]">
+                  {describeBoardBackground(paperTemplateBg, customPresets)}
+                </strong>
               </span>
             </div>
-            <p className="mb-2 text-[11px] text-[var(--text-tertiary)]">
-              Applies to newly created boards in this notebook. Existing boards keep their own surface.
-            </p>
-            <TemplatePickerGrid
-              selectedBackground={templateBg}
-              customPresets={customPresets}
-              notebookDefaultBackground={initialDefaultBg}
-              onSelect={setTemplateBg}
-            />
+
+            {templateTab === 'board' ? (
+              <TemplatePickerGrid
+                selectedBackground={boardTemplateBg}
+                customPresets={customPresets}
+                notebookDefaultBackground={initialDefaultBoardBg}
+                onSelect={(bg) =>
+                  setBoardTemplateBg(stripPaperLayoutFromBackground(bg))
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
+                <PaperFormatMiniControls
+                  size={paperCfg.size}
+                  orientation={paperCfg.orientation}
+                  marginPreset={paperMarginPreset}
+                  onSizeChange={(sz) =>
+                    setPaperTemplateBg((prev) => {
+                      const cur = prev.paper ?? createPaperLayout();
+                      return normalizePaperTemplateBackground({
+                        ...prev,
+                        paper: createPaperLayout({
+                          size: sz,
+                          orientation: cur.orientation,
+                          margins: cur.margins,
+                        }),
+                      });
+                    })
+                  }
+                  onOrientationChange={(ori) =>
+                    setPaperTemplateBg((prev) => {
+                      const cur = prev.paper ?? createPaperLayout();
+                      return normalizePaperTemplateBackground({
+                        ...prev,
+                        paper: createPaperLayout({
+                          size: cur.size,
+                          orientation: ori,
+                          margins: cur.margins,
+                        }),
+                      });
+                    })
+                  }
+                  onMarginPresetChange={(mp) =>
+                    setPaperTemplateBg((prev) => {
+                      const cur = prev.paper ?? createPaperLayout();
+                      return normalizePaperTemplateBackground({
+                        ...prev,
+                        paper: createPaperLayout({
+                          size: cur.size,
+                          orientation: cur.orientation,
+                          margins: { ...PAPER_MARGIN_PRESETS[mp] },
+                        }),
+                      });
+                    })
+                  }
+                />
+                <TemplatePickerGrid
+                  selectedBackground={paperTemplateBg}
+                  customPresets={customPresets}
+                  notebookDefaultBackground={initialDefaultPaperBg}
+                  previewAsPaper={paperCfg}
+                  onSelect={(bg) =>
+                    setPaperTemplateBg((prev) =>
+                      normalizePaperTemplateBackground({
+                        ...bg,
+                        layoutMode: 'paper',
+                        paper: prev.paper ?? createPaperLayout(),
+                      }),
+                    )
+                  }
+                />
+              </div>
+            )}
           </div>
 
           <div>
@@ -2293,7 +2673,14 @@ function NotebookCustomizeModal({
           </button>
           <button
             type="button"
-            onClick={() => void onSave(icon, color, templateBg)}
+            onClick={() =>
+              void onSave(
+                icon,
+                color,
+                stripPaperLayoutFromBackground(boardTemplateBg),
+                normalizePaperTemplateBackground(paperTemplateBg),
+              )
+            }
             className="rounded-[6px] bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-primary-hover)]"
           >
             Save
@@ -2308,6 +2695,7 @@ function NewBoardWithTemplateModal({
   notebook,
   initialLayoutMode = 'infinite',
   appDefaultBackground,
+  appDefaultPaperBackground,
   customPresets,
   onClose,
   onCreate,
@@ -2315,6 +2703,7 @@ function NewBoardWithTemplateModal({
   notebook: Notebook;
   initialLayoutMode?: CanvasLayoutMode;
   appDefaultBackground: BoardBackground;
+  appDefaultPaperBackground: BoardBackground;
   customPresets: readonly BackgroundPreset[];
   onClose: () => void;
   onCreate: (
@@ -2325,24 +2714,55 @@ function NewBoardWithTemplateModal({
     paperConfig: PaperLayoutConfig,
   ) => Promise<void>;
 }) {
-  const notebookDefaultBg = resolveNotebookDefaultBackground(
+  const notebookDefaultBoardBg = resolveNotebookDefaultBackground(
     notebook,
     appDefaultBackground,
   );
+  const notebookDefaultPaperBg = resolveNotebookDefaultPaperBackground(
+    notebook,
+    appDefaultPaperBackground,
+  );
+  const initialPaperCfg = notebookDefaultPaperBg.paper ?? createPaperLayout();
+
   const [layoutMode, setLayoutMode] = useState<CanvasLayoutMode>(initialLayoutMode);
   const [title, setTitle] = useState(
     initialLayoutMode === 'paper' ? 'Untitled Paper' : 'Untitled Board',
   );
   const [titleTouched, setTitleTouched] = useState(false);
-  const [paperSize, setPaperSize] = useState<PaperSizePreset>('a4');
-  const [orientation, setOrientation] = useState<PaperOrientation>('portrait');
-  const [marginPreset, setMarginPreset] = useState<PaperMarginPreset>('standard');
-  const [selectedBg, setSelectedBg] = useState<BoardBackground>({
-    ...notebookDefaultBg,
+  const [paperSize, setPaperSize] = useState<PaperSizePreset>(initialPaperCfg.size);
+  const [orientation, setOrientation] = useState<PaperOrientation>(
+    initialPaperCfg.orientation,
+  );
+  const [marginPreset, setMarginPreset] = useState<PaperMarginPreset | 'custom'>(
+    detectPaperMarginPreset(initialPaperCfg.margins),
+  );
+  const [boardBg, setBoardBg] = useState<BoardBackground>({
+    ...notebookDefaultBoardBg,
   });
+  const [paperSurfaceBg, setPaperSurfaceBg] = useState<BoardBackground>(() =>
+    normalizePaperTemplateBackground(notebookDefaultPaperBg),
+  );
   const [updateNbDefault, setUpdateNbDefault] = useState(false);
 
-  const isOverride = !areBoardBackgroundsEqual(selectedBg, notebookDefaultBg);
+  const draftPaperConfig = createPaperLayout({
+    size: paperSize,
+    orientation,
+    margins:
+      marginPreset === 'custom'
+        ? initialPaperCfg.margins
+        : { ...PAPER_MARGIN_PRESETS[marginPreset] },
+    pageCount: 1,
+  });
+  const draftPaperFullBg = normalizePaperTemplateBackground({
+    ...paperSurfaceBg,
+    layoutMode: 'paper',
+    paper: draftPaperConfig,
+  });
+
+  const isOverride =
+    layoutMode === 'paper'
+      ? !arePaperTemplatesEqual(draftPaperFullBg, notebookDefaultPaperBg)
+      : !areBoardBackgroundsEqual(boardBg, notebookDefaultBoardBg);
 
   const handleModeChange = (nextMode: CanvasLayoutMode) => {
     setLayoutMode(nextMode);
@@ -2352,20 +2772,13 @@ function NewBoardWithTemplateModal({
   };
 
   const handleSubmit = () => {
-    const paperConfig = createPaperLayout({
-      size: paperSize,
-      orientation,
-      marginPreset,
-      margins: PAPER_MARGIN_PRESETS[marginPreset],
-      pageCount: 1,
-    });
     const fallbackTitle = layoutMode === 'paper' ? 'Untitled Paper' : 'Untitled Board';
     void onCreate(
       title.trim() || fallbackTitle,
-      selectedBg,
+      layoutMode === 'paper' ? draftPaperFullBg : boardBg,
       isOverride && updateNbDefault,
       layoutMode,
-      paperConfig,
+      draftPaperConfig,
     );
   };
 
@@ -2472,90 +2885,52 @@ function NewBoardWithTemplateModal({
           </label>
 
           {layoutMode === 'paper' && (
-            <div className="space-y-2.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
-                    Paper Size
-                  </span>
-                  <div className="grid grid-cols-4 gap-1">
-                    {(['a4', 'letter', 'b5', 'a5'] as const).map((sz) => (
-                      <button
-                        key={sz}
-                        type="button"
-                        onClick={() => setPaperSize(sz)}
-                        className={`rounded-[4px] border py-1 text-[10.5px] font-medium uppercase transition-colors ${
-                          paperSize === sz
-                            ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                            : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
-                        }`}
-                      >
-                        {sz}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
-                    Orientation
-                  </span>
-                  <div className="grid grid-cols-2 gap-1">
-                    {(['portrait', 'landscape'] as const).map((ori) => (
-                      <button
-                        key={ori}
-                        type="button"
-                        onClick={() => setOrientation(ori)}
-                        className={`rounded-[4px] border py-1 text-[10.5px] font-medium capitalize transition-colors ${
-                          orientation === ori
-                            ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                            : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
-                        }`}
-                      >
-                        {ori}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-              <div>
-                <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-secondary)]">
-                  Margins
-                </span>
-                <div className="grid grid-cols-3 gap-1">
-                  {(['narrow', 'standard', 'wide'] as const).map((mp) => (
-                    <button
-                      key={mp}
-                      type="button"
-                      onClick={() => setMarginPreset(mp)}
-                      className={`rounded-[4px] border py-1 text-[10.5px] font-medium capitalize transition-colors ${
-                        marginPreset === mp
-                          ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                          : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
-                      }`}
-                    >
-                      {mp}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <PaperFormatMiniControls
+              size={paperSize}
+              orientation={orientation}
+              marginPreset={marginPreset}
+              onSizeChange={setPaperSize}
+              onOrientationChange={setOrientation}
+              onMarginPresetChange={setMarginPreset}
+            />
           )}
 
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
-                Surface Template
+                {layoutMode === 'paper' ? 'Paper Surface Template' : 'Board Surface Template'}
               </span>
               <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                {describeBoardBackground(selectedBg, customPresets)}
+                {describeBoardBackground(
+                  layoutMode === 'paper' ? draftPaperFullBg : boardBg,
+                  customPresets,
+                )}
               </span>
             </div>
-            <TemplatePickerGrid
-              selectedBackground={selectedBg}
-              customPresets={customPresets}
-              notebookDefaultBackground={notebookDefaultBg}
-              onSelect={setSelectedBg}
-            />
+            {layoutMode === 'paper' ? (
+              <TemplatePickerGrid
+                selectedBackground={paperSurfaceBg}
+                customPresets={customPresets}
+                notebookDefaultBackground={notebookDefaultPaperBg}
+                previewAsPaper={draftPaperConfig}
+                onSelect={(bg) =>
+                  setPaperSurfaceBg(
+                    normalizePaperTemplateBackground({
+                      ...bg,
+                      layoutMode: 'paper',
+                      paper: draftPaperConfig,
+                    }),
+                  )
+                }
+              />
+            ) : (
+              <TemplatePickerGrid
+                selectedBackground={boardBg}
+                customPresets={customPresets}
+                notebookDefaultBackground={notebookDefaultBoardBg}
+                onSelect={(bg) => setBoardBg(stripPaperLayoutFromBackground(bg))}
+              />
+            )}
           </div>
 
           {isOverride && (
@@ -2567,7 +2942,9 @@ function NewBoardWithTemplateModal({
                 className="h-3.5 w-3.5 accent-[var(--accent-primary)]"
               />
               <span>
-                Also set as default template for "{notebook.name}"
+                {layoutMode === 'paper'
+                  ? `Also set as default Paper template for "${notebook.name}"`
+                  : `Also set as default Board template for "${notebook.name}"`}
               </span>
             </label>
           )}

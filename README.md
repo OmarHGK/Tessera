@@ -64,7 +64,7 @@ pnpm dev:web
 | `pnpm build` | Builds production renderer (`dist/`) and Electron CJS bundles (`dist-electron/{main,preload}.cjs`). |
 | `pnpm test` | Runs the complete Vitest suite (14 test files, **81/81 tests passing** across `tests/contracts`, `tests/storage`, `tests/engine`, `tests/export`, `tests/ui`). |
 | `pnpm package:dir` | Builds an unpacked Windows desktop executable in `release/win-unpacked/Tessera.exe`. |
-| `pnpm package:win` | Builds production Windows artifacts in `release/`: NSIS installer (`release/Tessera-0.1.2-x64-Setup.exe`), standalone portable executable (`release/Tessera-0.1.2-x64-Portable.exe`), and unpacked executable (`release/win-unpacked/Tessera.exe`). |
+| `pnpm package:win` | Builds production Windows artifacts in `release/`: NSIS installer (`release/Tessera-0.1.3-x64-Setup.exe`), standalone portable executable (`release/Tessera-0.1.3-x64-Portable.exe`), and unpacked executable (`release/win-unpacked/Tessera.exe`). |
 
 ---
 

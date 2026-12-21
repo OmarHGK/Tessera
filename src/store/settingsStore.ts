@@ -1,9 +1,11 @@
 import { create } from 'zustand';
 import { getTesseraAPI } from '../services/tesseraClient';
-import type {
-  BackgroundPreset,
-  BoardBackground,
-  InkToolPreset,
+import {
+  DEFAULT_BOARD_BACKGROUND,
+  DEFAULT_PAPER_BACKGROUND,
+  type BackgroundPreset,
+  type BoardBackground,
+  type InkToolPreset,
 } from '../types/document';
 import type { DeepPartial } from '../types/ipc';
 import {
@@ -21,7 +23,12 @@ import {
   sanitizePenPinnedColorsForTool,
   type PenPinnedColorsMap,
 } from '../types/tools';
-import { createId } from '../utils/documentFactory';
+import {
+  createId,
+  normalizeBoardBackground,
+  normalizePaperTemplateBackground,
+  stripPaperLayoutFromBackground,
+} from '../utils/documentFactory';
 import { useWorkspaceStore } from './workspaceStore';
 
 export type ResolvedTheme = 'light' | 'dark';
@@ -51,9 +58,23 @@ export function applyThemeToDocument(theme: AppTheme): ResolvedTheme {
 }
 
 function normalizeClientSettings(raw: AppSettings): AppSettings {
+  const boardDefault = normalizeBoardBackground(
+    raw?.defaultBackground,
+    DEFAULT_BOARD_BACKGROUND,
+  );
+  const paperDefault = normalizeBoardBackground(
+    raw?.defaultPaperBackground,
+    DEFAULT_PAPER_BACKGROUND,
+  );
   return {
     ...DEFAULT_APP_SETTINGS,
     ...raw,
+    defaultBackground: stripPaperLayoutFromBackground(
+      boardDefault ?? DEFAULT_BOARD_BACKGROUND,
+    ),
+    defaultPaperBackground: normalizePaperTemplateBackground(
+      paperDefault ?? DEFAULT_PAPER_BACKGROUND,
+    ),
     penPinnedColors: sanitizePenPinnedColors(raw?.penPinnedColors),
   };
 }
