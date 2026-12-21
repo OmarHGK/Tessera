@@ -1,5 +1,10 @@
-import { PDFDocument } from 'pdf-lib';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
+import { createCanvas } from '@napi-rs/canvas';
+import { PDFArray, PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
+import { createInkObjectFromPoints } from '../../src/engine/strokes/outlineBuilder';
 import {
   MM_TO_PT,
   computePdfPreviewInfo,
@@ -13,8 +18,16 @@ import {
   type BatchExportProgress,
   type BatchFileWriter,
 } from '../../src/export';
+import { buildInkOutlineLocalDetailed } from '../../src/export/geometry';
 import { createBrowserTesseraAPI } from '../../src/services/browserBridge';
-import type { PdfExportOptions, ShapeObject } from '../../src/types';
+import type {
+  DiagramNodeObject,
+  ImageObject,
+  PdfExportOptions,
+  ShapeObject,
+  TextObject,
+} from '../../src/types';
+import { DEFAULT_PEN_SETTINGS } from '../../src/types/tools';
 import { createEmptyBoardDocument } from '../../src/utils/documentFactory';
 import { TINY_PNG_BYTES, createRichTestDocument } from './fixtures';
 
@@ -446,5 +459,373 @@ describe('True Vector PDF Exporter & Batch Exporter', () => {
     } finally {
       (globalThis as unknown as { document: unknown }).document = prevDoc;
     }
+  });
+
+  it('exports Microsoft Whiteboard-style zero-margin full-bleed PDF with all 7 pens, sticky notes, text ligatures, shapes, connectors, images & background verified via pdf-lib and pdfjs-dist', async () => {
+    const now = '2026-01-15T12:00:00.000Z';
+    const doc = createEmptyBoardDocument({
+      title: 'Whiteboard Full-Bleed Verification',
+      presetId: 'engineering',
+      now,
+    });
+    // Distinct warm cream-green background (#F3F6EE = RGB 243, 246, 238) so edge pixels prove zero white margin
+    doc.background.backgroundColor = '#F3F6EE';
+
+    // Generate a 120x80 asymmetric PNG image (red left half, blue right half)
+    const imgCanvas = createCanvas(120, 80);
+    const imgCtx = imgCanvas.getContext('2d');
+    imgCtx.fillStyle = '#EF4444';
+    imgCtx.fillRect(0, 0, 60, 80);
+    imgCtx.fillStyle = '#2563EB';
+    imgCtx.fillRect(60, 0, 60, 80);
+    const customPngBytes = new Uint8Array(imgCanvas.toBuffer('image/png'));
+
+    const imageObj: ImageObject = {
+      id: 'img-board',
+      type: 'image',
+      x: 40,
+      y: 40,
+      width: 180,
+      height: 120,
+      rotation: 0,
+      zIndex: 0,
+      locked: false,
+      visible: true,
+      opacity: 1,
+      createdAt: now,
+      updatedAt: now,
+      assetId: 'asset-custom-png',
+      naturalWidth: 120,
+      naturalHeight: 80,
+      kind: 'pdf-page',
+      caption: 'Imported Slide',
+      borderColor: '#94A3B8',
+      borderWidth: 1,
+      borderRadius: 4,
+    };
+
+    const stickyNote: DiagramNodeObject = {
+      id: 'sticky-note',
+      type: 'node',
+      x: 260,
+      y: 40,
+      width: 190,
+      height: 120,
+      rotation: 0,
+      zIndex: 1,
+      locked: false,
+      visible: true,
+      opacity: 1,
+      createdAt: now,
+      updatedAt: now,
+      nodeKind: 'note',
+      title: 'Sprint Notes',
+      body: 'Zero margins edge to edge.',
+      headerColor: '#D97706',
+      fill: '#FEF3C7',
+      stroke: '#F59E0B',
+      strokeWidth: 1.5,
+      ports: [],
+    };
+
+    const shapeBox: ShapeObject = {
+      id: 'shape-box',
+      type: 'shape',
+      x: 490,
+      y: 40,
+      width: 150,
+      height: 100,
+      rotation: 0,
+      zIndex: 2,
+      locked: false,
+      visible: true,
+      opacity: 1,
+      createdAt: now,
+      updatedAt: now,
+      shapeKind: 'rounded-rectangle',
+      fill: '#DBEAFE',
+      stroke: '#2563EB',
+      strokeWidth: 2,
+      strokeStyle: 'solid',
+      cornerRadius: 10,
+      label: { text: 'API Gateway', fontSize: 13, color: '#1E3A8A' },
+    };
+
+    const monoText: TextObject = {
+      id: 'mono-text',
+      type: 'text',
+      x: 40,
+      y: 320,
+      width: 340,
+      height: 70,
+      rotation: 0,
+      zIndex: 3,
+      locked: false,
+      visible: true,
+      opacity: 1,
+      createdAt: now,
+      updatedAt: now,
+      // Explicitly includes JetBrains Mono ligature sequences & Unicode arrows
+      content: 'Pipeline: a -> b => c != d <= e === f\nUnicode arrow → works cleanly.',
+      fontFamily: 'JetBrains Mono, monospace',
+      fontSize: 13,
+      fontWeight: 500,
+      align: 'left',
+      color: '#0F172A',
+      backgroundColor: '#FFFFFF',
+      borderColor: '#CBD5E1',
+      borderRadius: 6,
+      padding: 8,
+      autoHeight: false,
+    };
+
+    // Multi-stroke handwriting across all 7 pen models including a horizontal highlighter
+    const makeWave = (baseX: number, baseY: number, tool: keyof typeof DEFAULT_PEN_SETTINGS, color: string, z: number) => {
+      const pts = Array.from({ length: 24 }, (_, i) => {
+        const t = i / 23;
+        return {
+          x: baseX + t * 180,
+          y: baseY + (tool === 'highlighter' ? 0 : Math.sin(t * Math.PI * 3) * 18),
+          pressure: 0.35 + 0.5 * Math.sin(t * Math.PI),
+          tiltX: tool === 'pencil' ? 35 : 10,
+          tiltY: 5,
+          timestamp: i * 12,
+        };
+      });
+      return createInkObjectFromPoints(pts, { ...DEFAULT_PEN_SETTINGS[tool], color }, z);
+    };
+
+    const highlighterStroke = makeWave(40, 230, 'highlighter', '#FACC15', 4);
+    const ballpointStroke = makeWave(40, 230, 'ballpoint', '#0F172A', 5);
+    const fountainStroke = makeWave(250, 230, 'fountain', '#1D4ED8', 6);
+    const brushStroke = makeWave(460, 230, 'brush', '#9333EA', 7);
+    const markerStroke = makeWave(410, 340, 'marker', '#16A34A', 8);
+    const pencilStroke = makeWave(410, 375, 'pencil', '#334155', 9);
+    const mechStroke = makeWave(40, 275, 'mechanical-pencil', '#475569', 10);
+
+    // Regression guard: horizontal highlighter outline MUST have non-zero vertical thickness
+    const hlOutline = buildInkOutlineLocalDetailed(highlighterStroke);
+    expect(hlOutline.polygon.length).toBeGreaterThan(10);
+    expect(hlOutline.localBounds.height).toBeGreaterThan(8);
+
+    const allObjs = [
+      imageObj,
+      stickyNote,
+      shapeBox,
+      monoText,
+      highlighterStroke,
+      ballpointStroke,
+      fountainStroke,
+      brushStroke,
+      markerStroke,
+      pencilStroke,
+      mechStroke,
+    ];
+    for (const o of allObjs) {
+      doc.objects[o.id] = o;
+      doc.objectOrder.push(o.id);
+    }
+
+    const opts: PdfExportOptions = {
+      format: 'pdf',
+      scope: 'entire-board',
+      layoutMode: 'whiteboard',
+      paperSize: 'A4',
+      orientation: 'auto',
+      includeBackground: true,
+      marginMm: 0,
+      showPageNumbers: false,
+      showCropMarks: false,
+    };
+
+    const previewInfo = computePdfPreviewInfo(doc, opts);
+    const pdfBytes = await exportBoardToPdf(
+      doc,
+      opts,
+      undefined,
+      async (id) =>
+        id === 'asset-custom-png'
+          ? { data: customPngBytes, mimeType: 'image/png', fileName: 'slide.png' }
+          : null,
+    );
+
+    // 1. Inspect PDF structure with pdf-lib: exact MediaBox/CropBox & zero margins
+    const parsed = await PDFDocument.load(pdfBytes);
+    expect(parsed.getPageCount()).toBe(1);
+    const page = parsed.getPage(0);
+    const mediaBox = page.getMediaBox();
+    const cropBox = page.getCropBox();
+    const expectedW = previewInfo.pageWidthMm * MM_TO_PT;
+    const expectedH = previewInfo.pageHeightMm * MM_TO_PT;
+
+    expect(mediaBox.x).toBe(0);
+    expect(mediaBox.y).toBe(0);
+    expect(mediaBox.width).toBeCloseTo(expectedW, 1);
+    expect(mediaBox.height).toBeCloseTo(expectedH, 1);
+    expect(cropBox).toEqual(mediaBox);
+
+    // Verify full-bleed clip rect starts at (0, 0) in content stream (no white margin inset)
+    const contents = page.node.Contents();
+    const arr = parsed.context.lookup(contents);
+    let streamText = '';
+    if (arr instanceof PDFArray) {
+      for (let i = 0; i < arr.size(); i++) {
+        const s = parsed.context.lookup(arr.get(i)) as { contents?: Uint8Array };
+        if (s?.contents) {
+          try {
+            streamText += zlib.inflateSync(Buffer.from(s.contents)).toString('latin1');
+          } catch {
+            streamText += Buffer.from(s.contents).toString('latin1');
+          }
+        }
+      }
+    }
+    expect(streamText).toContain('0 0 ');
+    expect(streamText).not.toContain('NaN');
+
+    // 2. Render actual exported PDF bytes via pdfjs-dist + @napi-rs/canvas and verify real pixels & text
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(
+      path.resolve(process.cwd(), 'node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs'),
+    ).href;
+    const loadingTask = pdfjs.getDocument({ data: pdfBytes.slice() });
+    const pdfDoc = await loadingTask.promise;
+    try {
+      expect(pdfDoc.numPages).toBe(1);
+      const pdfPage = await pdfDoc.getPage(1);
+      const viewport = pdfPage.getViewport({ scale: 1.5 });
+      const canvas = createCanvas(
+        Math.ceil(viewport.width),
+        Math.ceil(viewport.height),
+      );
+      const ctx = canvas.getContext('2d');
+      // Pre-fill bright magenta underneath so ANY unpainted white/transparent margin edge would stand out
+      ctx.fillStyle = '#FF00FF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await pdfPage.render({
+        canvas: canvas as unknown as HTMLCanvasElement,
+        canvasContext: ctx as unknown as CanvasRenderingContext2D,
+        viewport,
+      }).promise;
+
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const samplePixel = (px: number, py: number) => {
+        const idx = (py * canvas.width + px) * 4;
+        return [imgData[idx], imgData[idx + 1], imgData[idx + 2]];
+      };
+
+      // Corner pixels MUST match board background #F3F6EE (243, 246, 238) — NOT white (255,255,255) or magenta
+      for (const [cx, cy] of [
+        [2, 2],
+        [canvas.width - 3, 2],
+        [2, canvas.height - 3],
+        [canvas.width - 3, canvas.height - 3],
+      ]) {
+        const [r, g, b] = samplePixel(cx, cy);
+        expect(Math.abs(r - 243)).toBeLessThanOrEqual(8);
+        expect(Math.abs(g - 246)).toBeLessThanOrEqual(8);
+        expect(Math.abs(b - 238)).toBeLessThanOrEqual(8);
+      }
+
+      // Verify drawn objects produced distinct non-background colors (red/blue image, yellow sticky/highlighter, dark ink)
+      let redPixels = 0;
+      let bluePixels = 0;
+      let yellowPixels = 0;
+      let darkInkPixels = 0;
+      for (let i = 0; i < imgData.length; i += 4) {
+        const r = imgData[i];
+        const g = imgData[i + 1];
+        const b = imgData[i + 2];
+        if (r > 210 && g < 100 && b < 100) redPixels++;
+        if (b > 200 && r < 80 && g < 130) bluePixels++;
+        if (r > 220 && g > 180 && b < 150) yellowPixels++;
+        if (r < 45 && g < 55 && b < 70) darkInkPixels++;
+      }
+      expect(redPixels).toBeGreaterThan(200);
+      expect(bluePixels).toBeGreaterThan(200);
+      expect(yellowPixels).toBeGreaterThan(500);
+      expect(darkInkPixels).toBeGreaterThan(200);
+
+      // Verify real selectable PDF text extracted cleanly without page number footer or missing glyphs
+      const textContent = await pdfPage.getTextContent();
+      const extractedText = textContent.items
+        .map((item) => ('str' in item ? item.str : ''))
+        .join(' ')
+        .replace(/\s+/g, ' ');
+      expect(extractedText).toContain('Sprint Notes');
+      expect(extractedText).toContain('Zero margins edge to edge.');
+      expect(extractedText).toContain('API Gateway');
+      expect(extractedText).toContain('a -> b => c != d <= e === f');
+      expect(extractedText).toContain('Unicode arrow -> works cleanly.');
+      expect(extractedText).not.toContain('1 / 1');
+    } finally {
+      await pdfDoc.cleanup();
+      await loadingTask.destroy();
+    }
+
+    // 3. Verify renderPdfPreview in zero-margin Whiteboard mode renders images and omits dashed overlay/badge
+    const previewDraws: string[] = [];
+    const previewDashCalls: number[][] = [];
+    const previewMockCtx = {
+      save: () => {},
+      restore: () => {},
+      clearRect: () => {},
+      fillRect: () => {},
+      strokeRect: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      rect: () => {},
+      clip: () => {},
+      translate: () => {},
+      scale: () => {},
+      rotate: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      bezierCurveTo: () => {},
+      quadraticCurveTo: () => {},
+      arc: () => {},
+      fill: () => {},
+      stroke: () => {},
+      setLineDash: (d: number[]) => {
+        if (d.length > 0) previewDashCalls.push(d);
+      },
+      measureText: (t: string) => ({ width: t.length * 7 }),
+      fillText: () => {},
+      drawImage: () => previewDraws.push('drawImage'),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'top',
+      shadowColor: '',
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+    };
+    const previewCanvas = {
+      width: 360,
+      height: 380,
+      style: { width: '360px' },
+      getContext: () => previewMockCtx,
+    } as unknown as HTMLCanvasElement;
+
+    const fakeImageCache = new Map<string, CanvasImageSource>([
+      ['asset-custom-png', imgCanvas as unknown as CanvasImageSource],
+    ]);
+    const wbPreview = renderPdfPreview(
+      previewCanvas,
+      doc,
+      opts,
+      undefined,
+      fakeImageCache,
+    );
+    expect(wbPreview.pageCount).toBe(1);
+    expect(previewDraws).toContain('drawImage');
+    expect(previewDashCalls).toHaveLength(0);
   });
 });

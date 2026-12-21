@@ -186,7 +186,13 @@ export async function embedTesseraFonts(pdfDoc: PDFDocument): Promise<PdfFontSet
       const bytes = await loadFontBytes(spec);
       if (bytes && bytes.byteLength > 0) {
         try {
-          const embedded = await pdfDoc.embedFont(bytes, { subset: true });
+          // Disable OpenType ligatures/contextual alternates so subsetted `.woff`
+          // fonts (notably JetBrains Mono `->`, `=>`, `!=`, `<=`, `===`) never
+          // dereference stripped ligature glyph slots in `@pdf-lib/fontkit`.
+          const embedded = await pdfDoc.embedFont(bytes, {
+            subset: true,
+            features: { liga: false, calt: false, dlig: false, rlig: false },
+          });
           return [spec.key, embedded];
         } catch {
           // Graceful fallback to StandardFonts below
@@ -234,28 +240,66 @@ const ASCII_FALLBACK_MAP: Record<string, string> = {
   '\u00A0': ' ',
 };
 
+const fontCharSetCache = new WeakMap<PDFFont, Set<number> | null>();
+
+function getFontCharacterSet(font: PDFFont): Set<number> | null {
+  if (fontCharSetCache.has(font)) {
+    return fontCharSetCache.get(font) ?? null;
+  }
+  try {
+    const chars = font.getCharacterSet();
+    const set = Array.isArray(chars) && chars.length > 0 ? new Set<number>(chars) : null;
+    fontCharSetCache.set(font, set);
+    return set;
+  } catch {
+    fontCharSetCache.set(font, null);
+    return null;
+  }
+}
+
 /**
- * Ensures text can be encoded by the chosen `PDFFont` without throwing on
- * glyphs outside a font's subset (e.g., symbols or emoji).
+ * Ensures text can be encoded by the chosen `PDFFont` without throwing OR
+ * rendering missing-glyph tofu boxes (`▯`) for codepoints absent from a
+ * font's subset (e.g., arrows, symbols, or emoji).
  */
 export function sanitizeTextForPdfFont(text: string, font: PDFFont): string {
   if (!text) return '';
+  const charSet = getFontCharacterSet(font);
+
+  let normalized = '';
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if (charSet && !charSet.has(cp)) {
+      const mapped = ASCII_FALLBACK_MAP[ch];
+      if (mapped) {
+        normalized += mapped;
+      } else if (ch === '\n' || ch === '\r' || ch === '\t') {
+        normalized += ch;
+      } else {
+        normalized += '?';
+      }
+    } else {
+      normalized += ch;
+    }
+  }
+
   try {
-    font.encodeText(text);
-    return text;
+    font.encodeText(normalized);
+    return normalized;
   } catch {
-    let normalized = text;
+    let fallbackStr = normalized;
     for (const [k, v] of Object.entries(ASCII_FALLBACK_MAP)) {
-      if (normalized.includes(k)) {
-        normalized = normalized.split(k).join(v);
+      if (fallbackStr.includes(k)) {
+        fallbackStr = fallbackStr.split(k).join(v);
       }
     }
     try {
-      font.encodeText(normalized);
-      return normalized;
+      font.encodeText(fallbackStr);
+      return fallbackStr;
     } catch {
       let safe = '';
-      for (const ch of normalized) {
+      for (const ch of fallbackStr) {
         try {
           font.encodeText(ch);
           safe += ch;

@@ -6,6 +6,8 @@
  * connectors, arrowheads, wrapped text, and grid surfaces stay consistent.
  */
 
+import { buildStrokeOutlineDetailed } from '../engine/strokes/outlineBuilder';
+import { evaluatePressureCurve as evaluateEnginePressureCurve } from '../engine/strokes/pressure';
 import type {
   ArrowheadStyle,
   ArrowObject,
@@ -17,7 +19,6 @@ import type {
   ConnectorObject,
   DiagramNodeObject,
   InkObject,
-  InkPoint,
   LineObject,
   Point,
   PortSide,
@@ -195,7 +196,7 @@ export function getRenderableObjects(
 }
 
 // ---------------------------------------------------------------------------
-// Variable-Width Ink Stroke Outline Builder (All 7 Pen Models)
+// Variable-Width Ink Stroke Outline Builder (Shared Engine Source of Truth)
 // ---------------------------------------------------------------------------
 
 function clamp(v: number, min: number, max: number): number {
@@ -206,166 +207,48 @@ export function evaluatePressureCurve(
   rawPressure: number,
   curve: PressureCurve,
 ): number {
-  const p = clamp(Number.isFinite(rawPressure) ? rawPressure : 0.5, 0, 1);
-  let evaluated = p;
-
-  if (curve.mode === 'bezier' && curve.points && curve.points.length === 4) {
-    const [p0, p1, p2, p3] = curve.points;
-    const u = 1 - p;
-    evaluated =
-      u * u * u * p0.y +
-      3 * u * u * p * p1.y +
-      3 * u * p * p * p2.y +
-      p * p * p * p3.y;
-  } else {
-    const gamma = clamp(curve.gamma || 1, 0.1, 5);
-    evaluated = Math.pow(p, gamma);
-  }
-
-  const minP = clamp(curve.minPressure ?? 0, 0, 1);
-  const maxP = clamp(curve.maxPressure ?? 1, minP, 1);
-  return minP + clamp(evaluated, 0, 1) * (maxP - minP);
+  return evaluateEnginePressureCurve(rawPressure, curve);
 }
 
-interface SampledInkPoint {
-  x: number;
-  y: number;
-  pressure: number;
-  tiltX: number;
-  tiltY: number;
-  dist: number;
-  velocity: number;
+export interface InkOutlineExportResult {
+  polygon: Point[];
+  meanSampleOpacity: number;
+  localBounds: Bounds;
 }
 
-function resampleInkPoints(
-  points: readonly InkPoint[],
-  smoothing: number,
-): SampledInkPoint[] {
-  if (points.length === 0) return [];
-
-  // Deduplicate identical consecutive points
-  const filtered: InkPoint[] = [points[0]];
-  for (let i = 1; i < points.length; i++) {
-    const prev = filtered[filtered.length - 1];
-    const curr = points[i];
-    const dx = curr.x - prev.x;
-    const dy = curr.y - prev.y;
-    if (dx * dx + dy * dy > 0.04 || i === points.length - 1) {
-      filtered.push(curr);
-    }
-  }
-
-  if (filtered.length === 1) {
-    const p = filtered[0];
-    return [
-      {
-        x: p.x,
-        y: p.y,
-        pressure: p.pressure,
-        tiltX: p.tiltX,
-        tiltY: p.tiltY,
-        dist: 0,
-        velocity: 0,
-      },
-    ];
-  }
-
-  // Optional exponential streamline smoothing on coordinates
-  const smoothFactor = clamp(smoothing, 0, 0.85) * 0.45;
-  const smoothed: InkPoint[] = filtered.map((p, idx) => {
-    if (idx === 0 || idx === filtered.length - 1 || smoothFactor <= 0.01) {
-      return p;
-    }
-    const prev = filtered[idx - 1];
-    const next = filtered[idx + 1];
-    return {
-      ...p,
-      x: p.x * (1 - smoothFactor) + ((prev.x + next.x) * 0.5) * smoothFactor,
-      y: p.y * (1 - smoothFactor) + ((prev.y + next.y) * 0.5) * smoothFactor,
-    };
+/**
+ * Computes the closed variable-width outline polygon and mean sample opacity in
+ * LOCAL coordinates (relative to `(obj.x, obj.y)`) using the exact same 7-pen
+ * outline builder as the live Canvas 2D renderer so PDF, SVG, PNG, and Live
+ * Preview match the user's strokes identically.
+ */
+export function buildInkOutlineLocalDetailed(
+  obj: InkObject,
+): InkOutlineExportResult {
+  const detailed = buildStrokeOutlineDetailed(obj, {
+    worldSpace: false,
+    resolution: 1,
   });
 
-  // Catmull-Rom subdivision for silky curves
-  const subdivided: SampledInkPoint[] = [];
-  let totalDist = 0;
+  // Filter out any non-finite coordinates defensively so PDF/SVG streams stay valid
+  const polygon = detailed.polygon.filter(
+    (pt) => Number.isFinite(pt.x) && Number.isFinite(pt.y),
+  );
 
-  const pushPoint = (
-    x: number,
-    y: number,
-    pressure: number,
-    tiltX: number,
-    tiltY: number,
-    velocity: number,
-  ) => {
-    if (subdivided.length > 0) {
-      const last = subdivided[subdivided.length - 1];
-      totalDist += Math.hypot(x - last.x, y - last.y);
+  let meanSampleOpacity = 1;
+  if (detailed.samples.length > 0) {
+    let sum = 0;
+    for (let i = 0; i < detailed.samples.length; i++) {
+      sum += detailed.samples[i].opacity;
     }
-    subdivided.push({ x, y, pressure, tiltX, tiltY, dist: totalDist, velocity });
+    meanSampleOpacity = clamp(sum / detailed.samples.length, 0.08, 1);
+  }
+
+  return {
+    polygon,
+    meanSampleOpacity,
+    localBounds: detailed.localBounds,
   };
-
-  for (let i = 0; i < smoothed.length - 1; i++) {
-    const p0 = smoothed[Math.max(0, i - 1)];
-    const p1 = smoothed[i];
-    const p2 = smoothed[i + 1];
-    const p3 = smoothed[Math.min(smoothed.length - 1, i + 2)];
-
-    const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    const dt = Math.max(1, Math.abs(p2.timestamp - p1.timestamp));
-    const velocity = segLen / dt;
-    const steps = smoothed.length > 2 ? clamp(Math.ceil(segLen / 4), 1, 6) : 1;
-
-    for (let s = 0; s < steps; s++) {
-      if (i > 0 && s === 0) continue;
-      const t = s / steps;
-      const t2 = t * t;
-      const t3 = t2 * t;
-
-      const x =
-        0.5 *
-        (2 * p1.x +
-          (-p0.x + p2.x) * t +
-          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
-          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-      const y =
-        0.5 *
-        (2 * p1.y +
-          (-p0.y + p2.y) * t +
-          (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
-          (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
-      const pressure = p1.pressure + (p2.pressure - p1.pressure) * t;
-      const tiltX = p1.tiltX + (p2.tiltX - p1.tiltX) * t;
-      const tiltY = p1.tiltY + (p2.tiltY - p1.tiltY) * t;
-
-      pushPoint(x, y, pressure, tiltX, tiltY, velocity);
-    }
-  }
-
-  const last = smoothed[smoothed.length - 1];
-  const prev = smoothed[smoothed.length - 2];
-  const lastVel =
-    Math.hypot(last.x - prev.x, last.y - prev.y) /
-    Math.max(1, Math.abs(last.timestamp - prev.timestamp));
-  pushPoint(last.x, last.y, last.pressure, last.tiltX, last.tiltY, lastVel);
-
-  return subdivided;
-}
-
-function buildDotPolygon(cx: number, cy: number, rx: number, ry: number, angle = 0): Point[] {
-  const segments = 14;
-  const pts: Point[] = [];
-  const cosA = Math.cos(angle);
-  const sinA = Math.sin(angle);
-  for (let i = 0; i < segments; i++) {
-    const theta = (i / segments) * Math.PI * 2;
-    const lx = Math.cos(theta) * rx;
-    const ly = Math.sin(theta) * ry;
-    pts.push({
-      x: cx + lx * cosA - ly * sinA,
-      y: cy + lx * sinA + ly * cosA,
-    });
-  }
-  return pts;
 }
 
 /**
@@ -373,174 +256,7 @@ function buildDotPolygon(cx: number, cy: number, rx: number, ry: number, angle =
  * (relative to `(obj.x, obj.y)`) for any of the 7 Tessera pen models.
  */
 export function buildInkOutlinePolygonLocal(obj: InkObject): Point[] {
-  const samples = resampleInkPoints(obj.points, obj.smoothing);
-  if (samples.length === 0) return [];
-
-  const minW = Math.max(0.4, obj.minWidth);
-  const maxW = Math.max(minW, obj.maxWidth);
-  const totalLen = samples[samples.length - 1].dist;
-
-  // Single point / zero-length dot
-  if (samples.length === 1 || totalLen < 0.25) {
-    const s = samples[0];
-    const p = evaluatePressureCurve(s.pressure, obj.pressureCurve);
-    const radius = (minW + (maxW - minW) * p) * 0.5;
-    if (obj.toolPreset === 'fountain' || obj.toolPreset === 'highlighter' || obj.toolPreset === 'marker') {
-      const nibAngle = obj.nibAngle ?? Math.PI / 4;
-      return buildDotPolygon(s.x, s.y, radius, Math.max(0.4, radius * 0.35), nibAngle);
-    }
-    return buildDotPolygon(s.x, s.y, radius, radius);
-  }
-
-  const startTaperDist = clamp(obj.taper.start, 0, 0.5) * totalLen;
-  const endTaperDist = clamp(obj.taper.end, 0, 0.5) * totalLen;
-  const nibAngle = obj.nibAngle ?? Math.PI / 4;
-
-  const leftEdge: Point[] = [];
-  const rightEdge: Point[] = [];
-
-  for (let i = 0; i < samples.length; i++) {
-    const curr = samples[i];
-    const prev = samples[Math.max(0, i - 1)];
-    const next = samples[Math.min(samples.length - 1, i + 1)];
-
-    let tx = next.x - prev.x;
-    let ty = next.y - prev.y;
-    const tLen = Math.hypot(tx, ty) || 1;
-    tx /= tLen;
-    ty /= tLen;
-
-    // Perpendicular unit normal
-    const nx = -ty;
-    const ny = tx;
-
-    const p = evaluatePressureCurve(curr.pressure, obj.pressureCurve);
-    let width = minW + (maxW - minW) * p;
-
-    // Pen-specific modulation
-    const tiltMag = clamp(Math.hypot(curr.tiltX, curr.tiltY) / 90, 0, 1);
-
-    switch (obj.toolPreset) {
-      case 'fountain': {
-        const strokeAngle = Math.atan2(ty, tx);
-        const tiltShift = (curr.tiltX * Math.PI) / 360;
-        const angleDiff = strokeAngle - (nibAngle + tiltShift);
-        const nibFactor = 0.28 + 0.72 * Math.abs(Math.sin(angleDiff));
-        width = (minW * 0.6 + (maxW - minW * 0.6) * p) * nibFactor;
-        break;
-      }
-      case 'pencil': {
-        width *= 1 + tiltMag * 0.45;
-        break;
-      }
-      case 'mechanical-pencil': {
-        width = minW + (maxW - minW) * (0.35 + p * 0.35);
-        break;
-      }
-      case 'marker': {
-        width = minW + (maxW - minW) * (0.65 + p * 0.35);
-        break;
-      }
-      case 'highlighter': {
-        width = maxW;
-        break;
-      }
-      case 'brush': {
-        const velFactor = clamp(1 - curr.velocity * 0.18, 0.55, 1.15);
-        width = (minW * 0.4 + (maxW - minW * 0.4) * p) * velFactor * (1 + tiltMag * 0.3);
-        break;
-      }
-      case 'ballpoint':
-      default: {
-        width = minW + (maxW - minW) * (0.2 + p * 0.8);
-        break;
-      }
-    }
-
-    // Taper factor
-    let taperScale = 1;
-    if (startTaperDist > 0.01 && curr.dist < startTaperDist) {
-      const ratio = clamp(curr.dist / startTaperDist, 0, 1);
-      taperScale = Math.min(
-        taperScale,
-        obj.taper.easing === 'ease-out' ? 1 - Math.pow(1 - ratio, 2) : ratio,
-      );
-    }
-    const distFromEnd = totalLen - curr.dist;
-    if (endTaperDist > 0.01 && distFromEnd < endTaperDist) {
-      const ratio = clamp(distFromEnd / endTaperDist, 0, 1);
-      taperScale = Math.min(
-        taperScale,
-        obj.taper.easing === 'ease-out' ? 1 - Math.pow(1 - ratio, 2) : ratio,
-      );
-    }
-
-    const halfW = Math.max(0.25, width * 0.5 * Math.max(0.12, taperScale));
-
-    // Chisel / flat tip projection for highlighter & marker
-    if (obj.toolPreset === 'highlighter') {
-      const cx = Math.cos(nibAngle) * halfW;
-      const cy = Math.sin(nibAngle) * halfW;
-      // Pick orientation consistently with normal
-      const dot = cx * nx + cy * ny;
-      const sign = dot >= 0 ? 1 : -1;
-      leftEdge.push({ x: curr.x + cx * sign, y: curr.y + cy * sign });
-      rightEdge.push({ x: curr.x - cx * sign, y: curr.y - cy * sign });
-    } else {
-      leftEdge.push({ x: curr.x + nx * halfW, y: curr.y + ny * halfW });
-      rightEdge.push({ x: curr.x - nx * halfW, y: curr.y - ny * halfW });
-    }
-  }
-
-  // Build rounded end cap for non-highlighter tools
-  const polygon: Point[] = [...leftEdge];
-  const isFlatCap = obj.toolPreset === 'highlighter';
-
-  if (!isFlatCap && samples.length >= 2) {
-    const lastSample = samples[samples.length - 1];
-    const lastL = leftEdge[leftEdge.length - 1];
-    const lastR = rightEdge[rightEdge.length - 1];
-    const capR = Math.hypot(lastL.x - lastSample.x, lastL.y - lastSample.y);
-    const startAng = Math.atan2(lastL.y - lastSample.y, lastL.x - lastSample.x);
-    const endAng = Math.atan2(lastR.y - lastSample.y, lastR.x - lastSample.x);
-    let delta = endAng - startAng;
-    while (delta > Math.PI) delta -= Math.PI * 2;
-    while (delta < -Math.PI) delta += Math.PI * 2;
-    const capSteps = 4;
-    for (let k = 1; k < capSteps; k++) {
-      const a = startAng + (delta * k) / capSteps;
-      polygon.push({
-        x: lastSample.x + Math.cos(a) * capR,
-        y: lastSample.y + Math.sin(a) * capR,
-      });
-    }
-  }
-
-  for (let i = rightEdge.length - 1; i >= 0; i--) {
-    polygon.push(rightEdge[i]);
-  }
-
-  if (!isFlatCap && samples.length >= 2) {
-    const firstSample = samples[0];
-    const firstR = rightEdge[0];
-    const firstL = leftEdge[0];
-    const capR = Math.hypot(firstR.x - firstSample.x, firstR.y - firstSample.y);
-    const startAng = Math.atan2(firstR.y - firstSample.y, firstR.x - firstSample.x);
-    const endAng = Math.atan2(firstL.y - firstSample.y, firstL.x - firstSample.x);
-    let delta = endAng - startAng;
-    while (delta > Math.PI) delta -= Math.PI * 2;
-    while (delta < -Math.PI) delta += Math.PI * 2;
-    const capSteps = 4;
-    for (let k = 1; k < capSteps; k++) {
-      const a = startAng + (delta * k) / capSteps;
-      polygon.push({
-        x: firstSample.x + Math.cos(a) * capR,
-        y: firstSample.y + Math.sin(a) * capR,
-      });
-    }
-  }
-
-  return polygon;
+  return buildInkOutlineLocalDetailed(obj).polygon;
 }
 
 // ---------------------------------------------------------------------------

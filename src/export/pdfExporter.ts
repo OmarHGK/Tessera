@@ -69,7 +69,7 @@ import {
 import {
   buildArrowheadGeometry,
   buildDiagramNodeGeometry,
-  buildInkOutlinePolygonLocal,
+  buildInkOutlineLocalDetailed,
   buildRoundedRectPath,
   buildShapePathCommands,
   computeBackgroundPrimitives,
@@ -90,14 +90,17 @@ import {
   type PdfFontSet,
 } from './pdfFonts';
 import {
+  assetToDataUrl,
   resolveAssetSafely,
   type AssetResolver,
   type ResolvedAsset,
 } from './types';
 
 // ---------------------------------------------------------------------------
-// PDF Graphics State (Opacity & Multiply Blend Mode) Cache per Page
+// PDF Graphics State (Opacity & Blend Mode) Cache per Page
 // ---------------------------------------------------------------------------
+
+type PdfBlendMode = 'Normal' | 'Multiply' | 'Screen';
 
 class PageGraphicsStatePool {
   private readonly map = new Map<string, PDFName>();
@@ -111,25 +114,25 @@ class PageGraphicsStatePool {
   getStateName(
     fillAlpha: number,
     strokeAlpha: number,
-    multiply = false,
+    blendMode: PdfBlendMode = 'Normal',
   ): PDFName | null {
     const ca = Math.max(0, Math.min(1, Number(fillAlpha.toFixed(3))));
     const CA = Math.max(0, Math.min(1, Number(strokeAlpha.toFixed(3))));
-    if (ca >= 0.999 && CA >= 0.999 && !multiply) {
+    if (ca >= 0.999 && CA >= 0.999 && blendMode === 'Normal') {
       return null;
     }
-    const key = `${ca}:${CA}:${multiply ? 'M' : 'N'}`;
+    const key = `${ca}:${CA}:${blendMode}`;
     const existing = this.map.get(key);
     if (existing) return existing;
 
     const gsRef = this.pdfDoc.context.register(
       this.pdfDoc.context.obj(
-        multiply
+        blendMode !== 'Normal'
           ? {
               Type: PDFName.of('ExtGState'),
               ca,
               CA,
-              BM: PDFName.of('Multiply'),
+              BM: PDFName.of(blendMode),
             }
           : {
               Type: PDFName.of('ExtGState'),
@@ -223,7 +226,7 @@ function paintPathPdf(
     strokeWidth?: number;
     dash?: number[];
     opacity?: number;
-    multiply?: boolean;
+    blendMode?: PdfBlendMode;
     offsetX?: number;
     offsetY?: number;
   },
@@ -241,7 +244,11 @@ function paintPathPdf(
   const ops: PDFOperator[] = [pushGraphicsState()];
   const fillAlpha = hasFill ? opts.fillColor!.a * baseOpacity : 1;
   const strokeAlpha = hasStroke ? opts.strokeColor!.a * baseOpacity : 1;
-  const gsName = gsPool.getStateName(fillAlpha, strokeAlpha, opts.multiply);
+  const gsName = gsPool.getStateName(
+    fillAlpha,
+    strokeAlpha,
+    opts.blendMode ?? 'Normal',
+  );
   if (gsName) {
     ops.push(setGraphicsState(gsName));
   }
@@ -491,18 +498,38 @@ function drawEmbeddedImagePdf(
   height: number,
   opacity: number,
   clipCommands?: PathCommand[],
+  crop?: Bounds,
 ): void {
   page.pushOperators(pushGraphicsState());
+  const hasCrop = Boolean(crop && crop.width > 0 && crop.height > 0);
   if (clipCommands && clipCommands.length > 0) {
     page.pushOperators(...pathCommandsToPdfOperators(clipCommands), clip(), endPath());
+  } else if (hasCrop) {
+    page.pushOperators(
+      ...pathCommandsToPdfOperators(buildRoundedRectPath(x, y, width, height, 0)),
+      clip(),
+      endPath(),
+    );
   }
-  // Un-flip Y so image bottom-left (0,0) lands at world (x, y + height)
-  page.pushOperators(concatTransformationMatrix(1, 0, 0, -1, x, y + height));
+
+  let drawX = x;
+  let drawY = y;
+  let drawW = width;
+  let drawH = height;
+  if (hasCrop && crop) {
+    drawW = width / crop.width;
+    drawH = height / crop.height;
+    drawX = x - crop.x * drawW;
+    drawY = y - crop.y * drawH;
+  }
+
+  // Un-flip Y so image bottom-left (0,0) lands at world (drawX, drawY + drawH)
+  page.pushOperators(concatTransformationMatrix(1, 0, 0, -1, drawX, drawY + drawH));
   page.drawImage(pdfImage, {
     x: 0,
     y: 0,
-    width,
-    height,
+    width: drawW,
+    height: drawH,
     opacity,
   });
   page.pushOperators(popGraphicsState());
@@ -556,20 +583,38 @@ function drawBackgroundPdf(
   }
 
   const prims = computeBackgroundPrimitives(bg, tileRect);
-  for (const line of prims.lines) {
-    paintPathPdf(
-      page,
-      gsPool,
-      [
-        { type: 'M', x: line.x1, y: line.y1 },
-        { type: 'L', x: line.x2, y: line.y2 },
-      ],
-      {
-        strokeColor: parseCssColor(line.color),
-        strokeWidth: line.width,
-        opacity: line.opacity,
-      },
-    );
+  if (prims.lines.length > 0) {
+    // Batch grid lines with identical style into single path operations for compact PDFs
+    const groups = new Map<
+      string,
+      { color: RgbaColor; opacity: number; width: number; ops: PDFOperator[] }
+    >();
+    for (const line of prims.lines) {
+      const parsed = parseCssColor(line.color);
+      if (!parsed || parsed.a * line.opacity <= 0.001) continue;
+      const key = `${line.color}|${line.opacity.toFixed(3)}|${line.width.toFixed(3)}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { color: parsed, opacity: line.opacity, width: line.width, ops: [] };
+        groups.set(key, group);
+      }
+      group.ops.push(moveTo(line.x1, line.y1), lineTo(line.x2, line.y2));
+    }
+    for (const group of groups.values()) {
+      const ops: PDFOperator[] = [pushGraphicsState()];
+      const gsName = gsPool.getStateName(1, group.color.a * group.opacity);
+      if (gsName) ops.push(setGraphicsState(gsName));
+      ops.push(
+        setStrokingRgbColor(group.color.r, group.color.g, group.color.b),
+        setLineWidth(group.width),
+        setLineCap(LineCapStyle.Butt),
+        restoreDashPattern(),
+        ...group.ops,
+        stroke(),
+        popGraphicsState(),
+      );
+      page.pushOperators(...ops);
+    }
   }
 
   if (prims.dots.length > 0) {
@@ -635,15 +680,35 @@ function renderObjectToPdfPage(
   switch (obj.type) {
     case 'ink': {
       const inkObj: InkObject = obj;
-      const localPoly = buildInkOutlinePolygonLocal(inkObj);
-      if (localPoly.length > 0) {
-        const useMultiply =
-          (inkObj.blendMode === 'multiply' || inkObj.toolPreset === 'highlighter') &&
-          !bgIsDark;
+      const { polygon: localPoly, meanSampleOpacity } =
+        buildInkOutlineLocalDetailed(inkObj);
+      if (localPoly.length >= 2) {
+        const isHighlighter = inkObj.toolPreset === 'highlighter';
+        let blendMode: PdfBlendMode = 'Normal';
+        let finalOpacity = effectiveOpacity;
+
+        if (isHighlighter) {
+          if (bgIsDark) {
+            blendMode = 'Screen';
+            finalOpacity = Math.min(0.45, Math.max(0.24, effectiveOpacity));
+          } else if (inkObj.blendMode !== 'normal') {
+            blendMode = 'Multiply';
+          }
+        } else if (inkObj.toolPreset === 'marker') {
+          if (inkObj.blendMode === 'multiply' && !bgIsDark) {
+            blendMode = 'Multiply';
+          }
+        } else {
+          if (inkObj.blendMode === 'multiply' && !bgIsDark) {
+            blendMode = 'Multiply';
+          }
+          finalOpacity = Math.max(0.08, Math.min(1, effectiveOpacity * meanSampleOpacity));
+        }
+
         paintPathPdf(page, gsPool, polygonToPathCommands(localPoly, true), {
           fillColor: parseCssColor(inkObj.color),
-          opacity: effectiveOpacity,
-          multiply: useMultiply,
+          opacity: finalOpacity,
+          blendMode,
           offsetX: inkObj.x,
           offsetY: inkObj.y,
         });
@@ -663,11 +728,20 @@ function renderObjectToPdfPage(
         offsetY: shapeObj.y,
       });
       if (shapeObj.label && shapeObj.label.text.trim()) {
+        const labelWithContrast: ObjectLabel = shapeObj.label.color
+          ? shapeObj.label
+          : {
+              ...shapeObj.label,
+              color:
+                isVisibleColor(shapeObj.fill) && isDarkColor(shapeObj.fill)
+                  ? '#F8FAFC'
+                  : '#1E293B',
+            };
         drawLabelPdf(
           page,
           gsPool,
           fonts,
-          shapeObj.label,
+          labelWithContrast,
           { x: shapeObj.x + shapeObj.width / 2, y: shapeObj.y + shapeObj.height / 2 },
           Math.max(24, shapeObj.width - 16),
           effectiveOpacity,
@@ -895,7 +969,7 @@ function renderObjectToPdfPage(
             opacity: effectiveOpacity,
           });
         }
-      } else {
+      } else if (geom.centerText) {
         const combined = [nodeObj.title, nodeObj.subtitle, nodeObj.body]
           .filter(Boolean)
           .join('\n');
@@ -909,10 +983,57 @@ function renderObjectToPdfPage(
           fontSize: 13,
           fontWeight: 600,
           color: textColor,
-          align: geom.centerText ? 'center' : 'left',
-          verticalAlign: geom.centerText ? 'middle' : 'top',
+          align: 'center',
+          verticalAlign: 'middle',
           opacity: effectiveOpacity,
         });
+      } else {
+        const subtleTextColor = isDarkColor(nodeObj.fill) ? '#94A3B8' : '#525866';
+        let cursorY = nodeObj.y + geom.textInset.y;
+        if (nodeObj.title) {
+          drawWrappedTextPdf(page, fonts, {
+            text: nodeObj.title,
+            x: nodeObj.x + geom.textInset.x,
+            y: cursorY,
+            maxWidth: geom.textInset.width,
+            fontFamily: 'Inter, sans-serif',
+            fontSize: 13,
+            fontWeight: 600,
+            color: textColor,
+            align: 'left',
+            opacity: effectiveOpacity,
+          });
+          cursorY += 20;
+        }
+        if (nodeObj.subtitle) {
+          drawWrappedTextPdf(page, fonts, {
+            text: nodeObj.subtitle,
+            x: nodeObj.x + geom.textInset.x,
+            y: cursorY,
+            maxWidth: geom.textInset.width,
+            fontFamily: 'Inter, sans-serif',
+            fontSize: 11,
+            fontWeight: 500,
+            color: subtleTextColor,
+            align: 'left',
+            opacity: effectiveOpacity,
+          });
+          cursorY += 16;
+        }
+        if (nodeObj.body) {
+          drawWrappedTextPdf(page, fonts, {
+            text: nodeObj.body,
+            x: nodeObj.x + geom.textInset.x,
+            y: cursorY,
+            maxWidth: geom.textInset.width,
+            fontFamily: 'Inter, sans-serif',
+            fontSize: 12,
+            fontWeight: 400,
+            color: subtleTextColor,
+            align: 'left',
+            opacity: effectiveOpacity,
+          });
+        }
       }
       break;
     }
@@ -937,6 +1058,14 @@ function renderObjectToPdfPage(
 
       const headerH = 32;
       if (contObj.headerColor && isVisibleColor(contObj.headerColor)) {
+        page.pushOperators(
+          pushGraphicsState(),
+          ...pathCommandsToPdfOperators(
+            buildRoundedRectPath(contObj.x, contObj.y, contObj.width, contObj.height, r),
+          ),
+          clip(),
+          endPath(),
+        );
         paintPathPdf(
           page,
           gsPool,
@@ -945,13 +1074,14 @@ function renderObjectToPdfPage(
             contObj.y,
             contObj.width,
             Math.min(headerH, contObj.height),
-            r,
+            0,
           ),
           {
             fillColor: parseCssColor(contObj.headerColor),
             opacity: effectiveOpacity * 0.16,
           },
         );
+        page.pushOperators(popGraphicsState());
       }
 
       const titleColor = isDarkColor(contObj.fill) ? '#F1F5F9' : '#0F172A';
@@ -1044,6 +1174,7 @@ function renderObjectToPdfPage(
           imgObj.height,
           effectiveOpacity,
           clipCmds,
+          imgObj.crop,
         );
       } else {
         paintPathPdf(
@@ -1116,12 +1247,90 @@ function isJpegBytes(bytes: Uint8Array): boolean {
   return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
 }
 
+async function transcodeAssetToPngBytes(
+  asset: ResolvedAsset,
+): Promise<Uint8Array | null> {
+  if (typeof document === 'undefined') return null;
+  try {
+    let source: CanvasImageSource | null = null;
+    let width = 0;
+    let height = 0;
+
+    if (typeof createImageBitmap === 'function' && typeof Blob !== 'undefined') {
+      try {
+        const copy = new Uint8Array(asset.data);
+        const blob = new Blob([copy.buffer], {
+          type: asset.mimeType || 'image/png',
+        });
+        const bmp = await createImageBitmap(blob);
+        source = bmp;
+        width = bmp.width;
+        height = bmp.height;
+      } catch {
+        source = null;
+      }
+    }
+
+    if (!source && typeof Image !== 'undefined') {
+      const img = await new Promise<HTMLImageElement | null>((resolve) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => resolve(null);
+        el.src = assetToDataUrl(asset);
+      });
+      if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        source = img;
+        width = img.naturalWidth;
+        height = img.naturalHeight;
+      }
+    }
+
+    if (!source || width <= 0 || height <= 0) return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(source, 0, 0, width, height);
+    if ('close' in source && typeof source.close === 'function') {
+      source.close();
+    }
+
+    if (typeof canvas.toBlob === 'function') {
+      const pngBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png'),
+      );
+      if (pngBlob) {
+        return new Uint8Array(await pngBlob.arrayBuffer());
+      }
+    }
+    const dataUrl = canvas.toDataURL('image/png');
+    const base64 = dataUrl.split(',')[1] ?? '';
+    if (!base64) return null;
+    const binary = atob(base64);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 async function embedAssetInPdf(
   pdfDoc: PDFDocument,
   asset: ResolvedAsset,
 ): Promise<PDFImage | null> {
-  const bytes = asset.data;
-  if (!bytes || bytes.byteLength === 0) return null;
+  const rawBytes = asset.data;
+  if (!rawBytes || rawBytes.byteLength === 0) return null;
+  const bytes =
+    rawBytes instanceof Uint8Array
+      ? rawBytes.byteOffset === 0 && rawBytes.byteLength === rawBytes.buffer.byteLength
+        ? rawBytes
+        : rawBytes.slice()
+      : new Uint8Array(rawBytes);
   const mime = (asset.mimeType || '').toLowerCase();
 
   try {
@@ -1130,6 +1339,14 @@ async function embedAssetInPdf(
     }
     if (isJpegBytes(bytes) || mime === 'image/jpeg' || mime === 'image/jpg') {
       return await pdfDoc.embedJpg(bytes);
+    }
+    // Transcode WebP / GIF / BMP / SVG to PNG in browser/Electron renderer
+    const transcoded = await transcodeAssetToPngBytes({
+      ...asset,
+      data: bytes,
+    });
+    if (transcoded && isPngBytes(transcoded)) {
+      return await pdfDoc.embedPng(transcoded);
     }
   } catch {
     return null;
@@ -1241,11 +1458,11 @@ async function appendBoardPagesToPdf(
   const maxMarginMm = Math.min(info.pageWidthMm, info.pageHeightMm) * 0.4;
   const marginMm = Math.max(
     0,
-    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 10, maxMarginMm),
+    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 0, maxMarginMm),
   );
   const marginPt = marginMm * MM_TO_PT;
-  const printableWidthPt = Math.max(10, pageWidthPt - marginPt * 2);
-  const printableHeightPt = Math.max(10, pageHeightPt - marginPt * 2);
+  const printableWidthPt = Math.max(1, pageWidthPt - marginPt * 2);
+  const printableHeightPt = Math.max(1, pageHeightPt - marginPt * 2);
 
   const bgIsDark =
     options.includeBackground && isDarkColor(doc.background.backgroundColor);
@@ -1260,14 +1477,37 @@ async function appendBoardPagesToPdf(
   for (let pageIdx = 0; pageIdx < info.pageRects.length; pageIdx++) {
     const tileRect = info.pageRects[pageIdx];
     const page = pdfDoc.addPage([pageWidthPt, pageHeightPt]);
+    page.setMediaBox(0, 0, pageWidthPt, pageHeightPt);
+    page.setCropBox(0, 0, pageWidthPt, pageHeightPt);
     const gsPool = new PageGraphicsStatePool(pdfDoc, page);
 
     const scale = Math.min(
       printableWidthPt / Math.max(1, tileRect.width),
       printableHeightPt / Math.max(1, tileRect.height),
     );
-    const tx = marginPt - tileRect.x * scale;
-    const ty = pageHeightPt - marginPt + tileRect.y * scale;
+    const drawnWidthPt = tileRect.width * scale;
+    const drawnHeightPt = tileRect.height * scale;
+    const offsetXPt = marginPt + (printableWidthPt - drawnWidthPt) / 2;
+    const offsetYPt = marginPt + (printableHeightPt - drawnHeightPt) / 2;
+    const tx = offsetXPt - tileRect.x * scale;
+    const ty = pageHeightPt - offsetYPt + tileRect.y * scale;
+
+    // Full-bleed background fill when margin === 0 so there is never a subpixel seam
+    if (options.includeBackground && marginPt <= 0.001) {
+      const bgColor = parseCssColor(doc.background.backgroundColor) ?? {
+        r: 1,
+        g: 1,
+        b: 1,
+        a: 1,
+      };
+      page.pushOperators(
+        pushGraphicsState(),
+        setFillingRgbColor(bgColor.r, bgColor.g, bgColor.b),
+        rectangle(0, 0, pageWidthPt, pageHeightPt),
+        fill(),
+        popGraphicsState(),
+      );
+    }
 
     // Strict clip to printable margin box + world-to-PDF affine transform
     page.pushOperators(
@@ -1426,14 +1666,21 @@ export function renderPdfPreview(
   const maxMarginMm = Math.min(info.pageWidthMm, info.pageHeightMm) * 0.4;
   const marginMm = Math.max(
     0,
-    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 10, maxMarginMm),
+    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 0, maxMarginMm),
   );
-  const printableW = Math.max(10, info.pageWidthMm - marginMm * 2);
-  const printableH = Math.max(10, info.pageHeightMm - marginMm * 2);
+  const printableW = Math.max(1, info.pageWidthMm - marginMm * 2);
+  const printableH = Math.max(1, info.pageHeightMm - marginMm * 2);
+
+  // Detect HiDPI scale so overlays stay crisp on 150%/200% Windows scaling
+  const cssW =
+    typeof canvas.style?.width === 'string' && parseFloat(canvas.style.width) > 0
+      ? parseFloat(canvas.style.width)
+      : cw;
+  const uiScale = Math.max(1, Math.min(3, cw / Math.max(1, cssW)));
 
   const outerPageRects: Bounds[] = info.pageRects.map((rect) => {
-    const padX = (rect.width / printableW) * marginMm;
-    const padY = (rect.height / printableH) * marginMm;
+    const padX = marginMm > 0 ? (rect.width / printableW) * marginMm : 0;
+    const padY = marginMm > 0 ? (rect.height / printableH) * marginMm : 0;
     const outer = {
       x: rect.x - padX,
       y: rect.y - padY,
@@ -1449,7 +1696,7 @@ export function renderPdfPreview(
 
   const unionW = Math.max(1, maxX - minX);
   const unionH = Math.max(1, maxY - minY);
-  const framePad = Math.min(cw, ch) * 0.08;
+  const framePad = Math.min(cw, ch) * 0.06;
   const scale = Math.min(
     (cw - framePad * 2) / unionW,
     (ch - framePad * 2) / unionH,
@@ -1482,9 +1729,11 @@ export function renderPdfPreview(
 
   // Subtle backdrop dot pattern
   ctx.fillStyle = backdropDot;
-  for (let y = 12; y < ch; y += 16) {
-    for (let x = 12; x < cw; x += 16) {
-      ctx.fillRect(x, y, 1.5, 1.5);
+  const dotStep = Math.round(16 * uiScale);
+  const dotSize = 1.5 * uiScale;
+  for (let y = dotStep; y < ch; y += dotStep) {
+    for (let x = dotStep; x < cw; x += dotStep) {
+      ctx.fillRect(x, y, dotSize, dotSize);
     }
   }
 
@@ -1497,8 +1746,8 @@ export function renderPdfPreview(
 
     ctx.save();
     ctx.shadowColor = sheetShadow;
-    ctx.shadowBlur = 10;
-    ctx.shadowOffsetY = 3;
+    ctx.shadowBlur = 10 * uiScale;
+    ctx.shadowOffsetY = 3 * uiScale;
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(sx, sy, sw, sh);
     ctx.restore();
@@ -1532,7 +1781,8 @@ export function renderPdfPreview(
     ctx.restore();
   }
 
-  // Crisp page-tile dashed overlay + margins + page numbers
+  // Crisp page border + optional margin/tile grid overlays (clean full-bleed for single zero-margin page)
+  const showGuides = info.pageCount > 1 || marginMm > 0.01;
   for (let i = 0; i < info.pageRects.length; i++) {
     const tile = info.pageRects[i];
     const outer = outerPageRects[i];
@@ -1540,7 +1790,7 @@ export function renderPdfPreview(
     // Outer paper sheet border
     ctx.save();
     ctx.strokeStyle = sheetBorder;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = Math.max(1, uiScale);
     ctx.strokeRect(
       outer.x * scale + offsetX + 0.5,
       outer.y * scale + offsetY + 0.5,
@@ -1548,45 +1798,47 @@ export function renderPdfPreview(
       outer.height * scale - 1,
     );
 
-    // Printable tile dashed boundary
-    const tx = tile.x * scale + offsetX;
-    const ty = tile.y * scale + offsetY;
-    const tw = tile.width * scale;
-    const th = tile.height * scale;
-    ctx.strokeStyle = tileStroke;
-    ctx.lineWidth = 1.25;
-    ctx.setLineDash([5, 4]);
-    ctx.strokeRect(tx, ty, tw, th);
-    ctx.setLineDash([]);
+    if (showGuides) {
+      // Printable tile dashed boundary
+      const tx = tile.x * scale + offsetX;
+      const ty = tile.y * scale + offsetY;
+      const tw = tile.width * scale;
+      const th = tile.height * scale;
+      ctx.strokeStyle = tileStroke;
+      ctx.lineWidth = 1.25 * uiScale;
+      ctx.setLineDash([5 * uiScale, 4 * uiScale]);
+      ctx.strokeRect(tx, ty, tw, th);
+      ctx.setLineDash([]);
 
-    // Page number badge
-    const badgeLabel = info.pageCount > 1 ? `${i + 1}` : `1 / 1`;
-    ctx.font = '600 11px "JetBrains Mono", monospace';
-    const textW = ctx.measureText(badgeLabel).width;
-    const bw = Math.max(22, textW + 10);
-    const bh = 18;
-    const bx = tx + 6;
-    const by = ty + 6;
+      // Page number badge (shown when tiled or when margins are shown)
+      const badgeLabel = info.pageCount > 1 ? `${i + 1}` : `1 / 1`;
+      ctx.font = `600 ${Math.round(11 * uiScale)}px "JetBrains Mono", monospace`;
+      const textW = ctx.measureText(badgeLabel).width;
+      const bw = Math.max(22 * uiScale, textW + 10 * uiScale);
+      const bh = 18 * uiScale;
+      const bx = tx + 6 * uiScale;
+      const by = ty + 6 * uiScale;
 
-    ctx.fillStyle = badgeFill;
-    ctx.beginPath();
-    const r = 4;
-    ctx.moveTo(bx + r, by);
-    ctx.lineTo(bx + bw - r, by);
-    ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + r);
-    ctx.lineTo(bx + bw, by + bh - r);
-    ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - r, by + bh);
-    ctx.lineTo(bx + r, by + bh);
-    ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - r);
-    ctx.lineTo(bx, by + r);
-    ctx.quadraticCurveTo(bx, by, bx + r, by);
-    ctx.closePath();
-    ctx.fill();
+      ctx.fillStyle = badgeFill;
+      ctx.beginPath();
+      const r = 4 * uiScale;
+      ctx.moveTo(bx + r, by);
+      ctx.lineTo(bx + bw - r, by);
+      ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + r);
+      ctx.lineTo(bx + bw, by + bh - r);
+      ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - r, by + bh);
+      ctx.lineTo(bx + r, by + bh);
+      ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - r);
+      ctx.lineTo(bx, by + r);
+      ctx.quadraticCurveTo(bx, by, bx + r, by);
+      ctx.closePath();
+      ctx.fill();
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(badgeLabel, bx + bw / 2, by + bh / 2 + 0.5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeLabel, bx + bw / 2, by + bh / 2 + 0.5);
+    }
     ctx.restore();
   }
 

@@ -117,7 +117,7 @@ export function computeObjectBounds(
     }
 
     case 'ink': {
-      const pad = Math.max(1, obj.maxWidth * 0.65);
+      const pad = Math.max(2, obj.maxWidth * 1.25);
       if (obj.points.length === 0) {
         return computeRotatedAABB(
           obj.x - pad,
@@ -199,6 +199,17 @@ export function computeObjectBounds(
         obj.y - pad,
         Math.max(1, obj.width) + pad * 2,
         Math.max(1, obj.height) + pad * 2,
+        obj.rotation,
+      );
+    }
+
+    case 'image': {
+      const captionH = obj.caption && obj.caption.trim() ? 24 : 0;
+      return computeRotatedAABB(
+        obj.x,
+        obj.y,
+        Math.max(1, obj.width),
+        Math.max(1, obj.height) + captionH,
         obj.rotation,
       );
     }
@@ -367,10 +378,17 @@ export function resolvePaperDimensionsMm(
   };
 }
 
+/** Maximum single-page dimension in millimeters (safely under ISO 32000-1 14,400 pt limit). */
+const MAX_WHITEBOARD_PAGE_MM = 5000;
+/** Minimum long-side dimension in millimeters so tiny single-dot boards stay readable. */
+const MIN_WHITEBOARD_LONG_SIDE_MM = 20;
+
 /**
  * Computes exact PDF pagination metadata (`pageWidthMm`, `pageHeightMm`,
  * `resolvedOrientation`, `columns`, `rows`, `pageCount`, `contentBounds`,
- * and row-major world-space `pageRects`) for both `'fit-to-page'` and `'tile-pages'`.
+ * and row-major world-space `pageRects`) for `'whiteboard'` (Microsoft
+ * Whiteboard-style single full-bleed continuous page), `'fit-to-page'`, and
+ * `'tile-pages'`.
  */
 export function computePdfPreviewInfo(
   doc: BoardDocument,
@@ -385,13 +403,51 @@ export function computePdfPreviewInfo(
       options.customBounds.height > 0,
   );
 
+  const isWhiteboardMode = options.layoutMode === 'whiteboard';
   const contentBounds = computeExportBounds(
     doc,
     options.scope,
     effectiveSelectedIds,
-    hasExplicitBounds ? 0 : 24,
+    hasExplicitBounds ? 0 : isWhiteboardMode ? 16 : 24,
     options.customBounds,
   );
+
+  if (isWhiteboardMode) {
+    let contentWmm = Math.max(1, contentBounds.width) / PX_PER_MM;
+    let contentHmm = Math.max(1, contentBounds.height) / PX_PER_MM;
+
+    const maxSide = Math.max(contentWmm, contentHmm);
+    if (maxSide > MAX_WHITEBOARD_PAGE_MM) {
+      const shrink = MAX_WHITEBOARD_PAGE_MM / maxSide;
+      contentWmm *= shrink;
+      contentHmm *= shrink;
+    } else if (maxSide < MIN_WHITEBOARD_LONG_SIDE_MM) {
+      const grow = MIN_WHITEBOARD_LONG_SIDE_MM / maxSide;
+      contentWmm *= grow;
+      contentHmm *= grow;
+    }
+
+    const maxMargin = Math.min(contentWmm, contentHmm) * 0.4;
+    const marginMm = Math.max(
+      0,
+      Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 0, maxMargin),
+    );
+    const pageWidthMm = contentWmm + marginMm * 2;
+    const pageHeightMm = contentHmm + marginMm * 2;
+    const resolvedOrientation: 'portrait' | 'landscape' =
+      pageWidthMm >= pageHeightMm ? 'landscape' : 'portrait';
+
+    return {
+      pageCount: 1,
+      pageWidthMm,
+      pageHeightMm,
+      resolvedOrientation,
+      columns: 1,
+      rows: 1,
+      contentBounds,
+      pageRects: [{ ...contentBounds }],
+    };
+  }
 
   const { pageWidthMm, pageHeightMm, resolvedOrientation } =
     resolvePaperDimensionsMm(
@@ -405,7 +461,7 @@ export function computePdfPreviewInfo(
   const maxMargin = Math.min(pageWidthMm, pageHeightMm) * 0.4;
   const marginMm = Math.max(
     0,
-    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 10, maxMargin),
+    Math.min(Number.isFinite(options.marginMm) ? options.marginMm : 0, maxMargin),
   );
   const printableWidthMm = Math.max(10, pageWidthMm - marginMm * 2);
   const printableHeightMm = Math.max(10, pageHeightMm - marginMm * 2);
