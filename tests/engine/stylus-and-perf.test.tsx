@@ -508,4 +508,73 @@ describe('Stylus Press-and-Hold, Double-Click, Perf & Toolbar Regression Tests',
       expect(host.textContent).not.toContain(item.popoverTitle);
     }
   });
+
+  it('autosaves on a fixed 30s interval and defers while writing or within the 4s idle cooldown', async () => {
+    const tree = await useLibraryStore.getState().loadTree();
+    const boardId = tree.notebooks[0].directBoards[0].id;
+    useWorkspaceStore.setState({ autosaveDebounceMs: 30_000 });
+    await useWorkspaceStore.getState().openBoard(boardId);
+
+    const saveSpy = vi.spyOn(window.tessera!.board, 'save');
+    vi.useFakeTimers();
+
+    const makeEdit = () => {
+      const current = useWorkspaceStore.getState().activeDocument!;
+      useWorkspaceStore.getState().applyDocumentChange(
+        { ...current, updatedAt: new Date().toISOString() },
+        { markDirty: true },
+      );
+    };
+
+    // First edit at t=0
+    makeEdit();
+    expect(useWorkspaceStore.getState().isDirty).toBe(true);
+
+    // At t=15s -> still unsaved, no save yet
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // At t=29s -> user makes another stroke edit (within 4s cooldown of the 30s mark)
+    await vi.advanceTimersByTimeAsync(14_000);
+    makeEdit();
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // At t=30s -> fixed interval reached, but idle cooldown (4s from t=29s) hasn't elapsed
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // At t=31s -> user starts actively drawing again
+    await vi.advanceTimersByTimeAsync(1_000);
+    useWorkspaceStore.getState().setIsDrawing(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    // Must NEVER save while actively writing
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // User lifts pen at t=41s
+    useWorkspaceStore.getState().setIsDrawing(false);
+    // Still within 4s cooldown after pen lift (t=43s)
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // At t=45s (4s pause after pen lift and past 30s fixed interval) -> saves once
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    await saveSpy.mock.results[0]?.value;
+    await Promise.resolve();
+    expect(useWorkspaceStore.getState().saveStatus).toBe('saved');
+    expect(useWorkspaceStore.getState().isDirty).toBe(false);
+  });
+
+  it('persists backupSettings.autosaveIntervalSeconds and allows autosave intervals up to 180s', async () => {
+    const updated = await window.tessera!.settings.update({
+      backupSettings: { autosaveIntervalSeconds: 90 },
+    });
+    expect(updated.backupSettings.autosaveIntervalSeconds).toBe(90);
+
+    useWorkspaceStore.getState().setAutosaveDebounceMs(180_000);
+    expect(useWorkspaceStore.getState().autosaveDebounceMs).toBe(180_000);
+
+    useWorkspaceStore.getState().setAutosaveDebounceMs(999_999);
+    expect(useWorkspaceStore.getState().autosaveDebounceMs).toBe(180_000);
+  });
 });

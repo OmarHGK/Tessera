@@ -83,12 +83,14 @@ export interface HistoryStatus {
   redoLabel?: string;
 }
 
-const DEFAULT_AUTOSAVE_DEBOUNCE_MS = 3500;
-const MAX_AUTOSAVE_WAIT_MS = 30_000;
+const DEFAULT_AUTOSAVE_DEBOUNCE_MS = 30_000;
+const WRITING_IDLE_COOLDOWN_MS = 4_000;
 
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+let autosaveIdleHandle: number | null = null;
 let pendingSavePromise: Promise<void> | null = null;
 let dirtySinceTs: number | null = null;
+let lastWritingActivityTs = 0;
 
 export interface WorkspaceStoreState {
   activeDocument: BoardDocument | null;
@@ -207,6 +209,13 @@ function clearAutosaveTimer(): void {
   if (autosaveTimer !== null) {
     clearTimeout(autosaveTimer);
     autosaveTimer = null;
+  }
+  if (
+    autosaveIdleHandle !== null &&
+    typeof cancelIdleCallback === 'function'
+  ) {
+    cancelIdleCallback(autosaveIdleHandle);
+    autosaveIdleHandle = null;
   }
 }
 
@@ -339,8 +348,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   applyDocumentChange: (doc, options) => {
     const markDirty = options?.markDirty ?? true;
-    if (markDirty && dirtySinceTs === null) {
-      dirtySinceTs = Date.now();
+    if (markDirty) {
+      const now = Date.now();
+      lastWritingActivityTs = now;
+      if (dirtySinceTs === null) {
+        dirtySinceTs = now;
+      }
     }
     set((state) => ({
       activeDocument: doc,
@@ -419,23 +432,58 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   },
 
   scheduleAutosave: () => {
-    clearAutosaveTimer();
-    const delay = get().autosaveDebounceMs;
-    const hitMaxWait =
-      !get().isDrawing &&
-      dirtySinceTs !== null &&
-      Date.now() - dirtySinceTs >= Math.max(delay, MAX_AUTOSAVE_WAIT_MS);
-    const effectiveDelay = hitMaxWait ? 0 : delay;
+    // Fixed-interval autosave: keep the existing timer running instead of resetting on every stroke.
+    if (autosaveTimer !== null || autosaveIdleHandle !== null) {
+      return;
+    }
 
-    autosaveTimer = setTimeout(() => {
+    const onAutosaveTick = () => {
       autosaveTimer = null;
-      // Never interrupt active stylus/pointer drawing; defer until pointer-up
-      if (get().isDrawing) {
-        get().scheduleAutosave();
+      if (!get().isDirty) {
         return;
       }
-      void get().flushSave();
-    }, effectiveDelay);
+      // Never save while actively drawing; setIsDrawing(false) will schedule the deferred check.
+      if (get().isDrawing) {
+        return;
+      }
+
+      const currentDelay = get().autosaveDebounceMs;
+      const cooldown = currentDelay >= 5000 ? WRITING_IDLE_COOLDOWN_MS : 0;
+      const idleElapsed = Date.now() - lastWritingActivityTs;
+      if (cooldown > 0 && idleElapsed < cooldown) {
+        autosaveTimer = setTimeout(onAutosaveTick, cooldown - idleElapsed);
+        return;
+      }
+
+      if (cooldown > 0 && typeof requestIdleCallback === 'function') {
+        autosaveIdleHandle = requestIdleCallback(
+          () => {
+            autosaveIdleHandle = null;
+            if (
+              !get().isDirty ||
+              get().isDrawing ||
+              Date.now() - lastWritingActivityTs < cooldown
+            ) {
+              if (get().isDirty && !get().isDrawing) {
+                get().scheduleAutosave();
+              }
+              return;
+            }
+            void get().flushSave();
+          },
+          { timeout: 1000 },
+        );
+      } else {
+        void get().flushSave();
+      }
+    };
+
+    const delay = get().autosaveDebounceMs;
+    const elapsedSinceDirty =
+      dirtySinceTs !== null ? Date.now() - dirtySinceTs : 0;
+    const remaining = Math.max(0, delay - elapsedSinceDirty);
+    const waitMs = remaining > 0 ? remaining : delay;
+    autosaveTimer = setTimeout(onAutosaveTick, waitMs);
   },
 
   flushSave: async () => {
@@ -525,15 +573,66 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   setIsDrawing: (drawing) => {
     const wasDrawing = get().isDrawing;
+    lastWritingActivityTs = Date.now();
     set({ isDrawing: drawing });
-    // If drawing just finished and edits are pending, reschedule cleanly
-    if (wasDrawing && !drawing && get().isDirty && autosaveTimer === null) {
-      get().scheduleAutosave();
+    // If drawing just finished and edits are pending, wait at least the idle cooldown
+    // (and never earlier than the fixed autosave interval).
+    if (
+      wasDrawing &&
+      !drawing &&
+      get().isDirty &&
+      autosaveTimer === null &&
+      autosaveIdleHandle === null
+    ) {
+      const delay = get().autosaveDebounceMs;
+      const cooldown = delay >= 5000 ? WRITING_IDLE_COOLDOWN_MS : 0;
+      const remainingInterval =
+        dirtySinceTs !== null
+          ? Math.max(0, delay - (Date.now() - dirtySinceTs))
+          : delay;
+      const waitMs = Math.max(cooldown, remainingInterval);
+      autosaveTimer = setTimeout(() => {
+        autosaveTimer = null;
+        if (!get().isDirty || get().isDrawing) return;
+        const currentDelay = get().autosaveDebounceMs;
+        const currentCooldown =
+          currentDelay >= 5000 ? WRITING_IDLE_COOLDOWN_MS : 0;
+        const idleElapsed = Date.now() - lastWritingActivityTs;
+        if (currentCooldown > 0 && idleElapsed < currentCooldown) {
+          get().scheduleAutosave();
+          return;
+        }
+        if (currentCooldown > 0 && typeof requestIdleCallback === 'function') {
+          autosaveIdleHandle = requestIdleCallback(
+            () => {
+              autosaveIdleHandle = null;
+              if (
+                !get().isDirty ||
+                get().isDrawing ||
+                Date.now() - lastWritingActivityTs < currentCooldown
+              ) {
+                if (get().isDirty && !get().isDrawing) {
+                  get().scheduleAutosave();
+                }
+                return;
+              }
+              void get().flushSave();
+            },
+            { timeout: 1000 },
+          );
+        } else {
+          void get().flushSave();
+        }
+      }, waitMs);
     }
   },
 
   setAutosaveDebounceMs: (ms) => {
-    set({ autosaveDebounceMs: Math.max(300, Math.min(30000, ms)) });
+    set({ autosaveDebounceMs: Math.max(300, Math.min(180_000, ms)) });
+    if (get().isDirty) {
+      clearAutosaveTimer();
+      get().scheduleAutosave();
+    }
   },
 
   dismissRecoveryNotice: () => {

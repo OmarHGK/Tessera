@@ -94,6 +94,7 @@ export interface BackupSettings {
   autoBackupIntervalMinutes: number;
   maxBackupsPerBoard: number;
   backupOnClose: boolean;
+  autosaveIntervalSeconds?: number;
 }
 
 export interface ExportPreferences {
@@ -219,6 +220,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     autoBackupIntervalMinutes: 15,
     maxBackupsPerBoard: 10,
     backupOnClose: true,
+    autosaveIntervalSeconds: 30,
   },
   exportPreferences: {
     defaultFormat: 'pdf',

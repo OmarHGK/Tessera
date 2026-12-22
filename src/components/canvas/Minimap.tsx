@@ -138,7 +138,7 @@ export function Minimap() {
     docTimerRef.current = setTimeout(() => {
       docTimerRef.current = null;
       requestAnimationFrame(drawMinimap);
-    }, 220);
+    }, 1500);
 
     return () => {
       if (docTimerRef.current !== null) {

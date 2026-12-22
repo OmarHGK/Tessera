@@ -586,15 +586,26 @@ export function SettingsModal() {
                     );
                   })()}
 
-                  <SliderField
-                    label="Autosave Debounce Interval"
-                    value={autosaveDebounceMs}
-                    min={400}
-                    max={5000}
-                    step={200}
-                    unit="ms"
-                    onChange={setAutosaveDebounceMs}
-                  />
+                  <div className="space-y-1">
+                    <SliderField
+                      label="Auto-Save Interval"
+                      value={Math.max(10, Math.round(autosaveDebounceMs / 1000))}
+                      min={10}
+                      max={180}
+                      step={5}
+                      unit="s"
+                      onChange={(sec) => {
+                        setAutosaveDebounceMs(sec * 1000);
+                        void updateSettings({
+                          backupSettings: { autosaveIntervalSeconds: sec },
+                        });
+                      }}
+                    />
+                    <p className="text-[11px] text-[var(--text-tertiary)]">
+                      Saves on a fixed interval only after pausing writing for 4
+                      seconds.
+                    </p>
+                  </div>
 
                   <ToggleRow
                     label="Snap to Grid"

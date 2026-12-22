@@ -94,6 +94,9 @@ export default function App() {
         ws.setInspectorWidth(loadedSettings.sidebarBehavior.inspectorWidth);
         ws.setMinimapVisible(loadedSettings.canvasDefaults.showMinimap);
         ws.hydratePensFromSettings(loadedSettings.penDefaults);
+        ws.setAutosaveDebounceMs(
+          (loadedSettings.backupSettings.autosaveIntervalSeconds ?? 30) * 1000,
+        );
 
         const tree = await loadTree();
         if (cancelled) return;
