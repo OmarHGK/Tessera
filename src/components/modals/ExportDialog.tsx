@@ -53,7 +53,16 @@ export function ExportDialog() {
   const activeModal = useWorkspaceStore((s) => s.activeModal);
   const exportModalContext = useWorkspaceStore((s) => s.exportModalContext);
   const activeDocument = useWorkspaceStore((s) => s.activeDocument);
+  const camera = useWorkspaceStore((s) => s.camera);
   const selectedObjectIds = useWorkspaceStore((s) => s.selectedObjectIds);
+
+  const exportDoc = useMemo(
+    () =>
+      activeDocument && activeModal === 'export'
+        ? { ...activeDocument, camera }
+        : activeDocument,
+    [activeDocument, activeModal, camera],
+  );
   const closeModal = useWorkspaceStore((s) => s.closeModal);
   const flushSave = useWorkspaceStore((s) => s.flushSave);
   const addToast = useWorkspaceStore((s) => s.addToast);
@@ -208,9 +217,9 @@ export function ExportDialog() {
   );
 
   const pdfPreviewInfo = useMemo(() => {
-    if (!activeDocument || activeModal !== 'export') return null;
-    return computePdfPreviewInfo(activeDocument, pdfOptions, selectedObjectIds);
-  }, [activeDocument, activeModal, pdfOptions, selectedObjectIds]);
+    if (!exportDoc || activeModal !== 'export') return null;
+    return computePdfPreviewInfo(exportDoc, pdfOptions, selectedObjectIds);
+  }, [exportDoc, activeModal, pdfOptions, selectedObjectIds]);
 
   // Stable sorted list of referenced image asset IDs so autosave or non-image edits
   // never tear down or re-decode preview bitmaps unnecessarily.
@@ -336,7 +345,7 @@ export function ExportDialog() {
 
   // Live PDF preview canvas render
   useEffect(() => {
-    if (activeModal !== 'export' || tab !== 'pdf' || !activeDocument) return;
+    if (activeModal !== 'export' || tab !== 'pdf' || !exportDoc) return;
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
@@ -347,7 +356,7 @@ export function ExportDialog() {
     try {
       renderPdfPreview(
         canvas,
-        activeDocument,
+        exportDoc,
         pdfOptions,
         selectedObjectIds,
         previewImages,
@@ -355,7 +364,7 @@ export function ExportDialog() {
     } catch {
       // Safe guard in jsdom environments without full 2D canvas
     }
-  }, [activeModal, tab, activeDocument, pdfOptions, selectedObjectIds, previewImages]);
+  }, [activeModal, tab, exportDoc, pdfOptions, selectedObjectIds, previewImages]);
 
   if (activeModal !== 'export') return null;
 
@@ -473,15 +482,15 @@ export function ExportDialog() {
         return;
       }
 
-      if (!activeDocument) {
+      if (!exportDoc) {
         throw new Error('No active board to export');
       }
 
-      const baseName = sanitizeExportFileName(activeDocument.title, 'tessera-board');
+      const baseName = sanitizeExportFileName(exportDoc.title, 'tessera-board');
 
       if (tab === 'pdf') {
         const bytes = await exportBoardToPdf(
-          activeDocument,
+          exportDoc,
           pdfOptions,
           selectedObjectIds,
           assetResolver,
@@ -513,7 +522,7 @@ export function ExportDialog() {
           paddingPx: pngPadding,
         };
         const bytes = await exportBoardToPng(
-          activeDocument,
+          exportDoc,
           pngOpts,
           selectedObjectIds,
           assetResolver,
@@ -544,7 +553,7 @@ export function ExportDialog() {
           prettyPrint: true,
         };
         const svgString = await exportBoardToSvg(
-          activeDocument,
+          exportDoc,
           svgOpts,
           selectedObjectIds,
           assetResolver,
@@ -563,7 +572,7 @@ export function ExportDialog() {
         }
       } else if (tab === 'tessera') {
         await flushSave();
-        const json = exportNativeBoard(activeDocument, true);
+        const json = exportNativeBoard(exportDoc, true);
         const saved = await saveSingleFile(
           json,
           `${baseName}.tessera`,

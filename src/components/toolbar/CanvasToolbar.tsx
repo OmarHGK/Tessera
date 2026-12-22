@@ -194,7 +194,7 @@ export function CanvasToolbar({
   const dockRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const onMouseDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (dockRef.current && !dockRef.current.contains(e.target as Node)) {
         setOpenPopover(null);
       }
@@ -202,10 +202,10 @@ export function CanvasToolbar({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) setOpenPopover(null);
     };
-    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
@@ -631,7 +631,7 @@ export function CanvasToolbar({
                 togglePopover('pen');
               } else {
                 setActiveTool(currentInkTool);
-                setOpenPopover('pen');
+                setOpenPopover(null);
               }
             }}
             className={`relative inline-flex h-8 items-center gap-1.5 rounded-[7px] px-2 transition-colors ${
@@ -754,7 +754,7 @@ export function CanvasToolbar({
                 togglePopover('shape');
               } else {
                 setActiveTool('shape');
-                setOpenPopover('shape');
+                setOpenPopover(null);
               }
             }}
             className={toolBtnClass(activeTool === 'shape')}
@@ -840,7 +840,7 @@ export function CanvasToolbar({
                 togglePopover('connector');
               } else {
                 setActiveTool('connector');
-                setOpenPopover('connector');
+                setOpenPopover(null);
               }
             }}
             className={toolBtnClass(activeTool === 'connector')}
@@ -893,7 +893,7 @@ export function CanvasToolbar({
                 togglePopover('node');
               } else {
                 setActiveTool('node');
-                setOpenPopover('node');
+                setOpenPopover(null);
               }
             }}
             className={toolBtnClass(activeTool === 'node')}

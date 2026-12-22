@@ -219,6 +219,8 @@ export interface CanvasViewportProps {
   onPenDiagnostics?: (sample: PenDiagnosticSample) => void;
   /** Fired when inline canvas text editing begins or finishes. */
   onInlineEditChange?: (editingObjectId: string | null) => void;
+  /** Fired when an active canvas mutation interaction (draw, erase, move, resize, rotate, create) starts or ends. */
+  onDrawingStateChange?: (active: boolean) => void;
   /** Fired when the user clicks the canvas while the `'image'` tool is active. */
   onRequestImageInsert?: (worldPoint: Point) => void;
   /** Optional callback exposing the imperative `CanvasController` when mounted/unmounted. */

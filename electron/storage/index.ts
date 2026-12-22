@@ -173,6 +173,7 @@ export async function createStorageService(
     finalized: BoardDocument;
     updatedMeta: BoardMeta;
     checksum: string;
+    serialized: string;
     fileSizeBytes: number;
     objectCount: number;
   }> => {
@@ -201,7 +202,17 @@ export async function createStorageService(
       if (isNew) {
         db.insertBoard(updatedMeta, contentText);
       } else {
-        db.updateBoard(updatedMeta, contentText);
+        const prevContentText = db.getBoardContentText(meta.id);
+        const prevTags = Array.isArray(meta.tags) ? meta.tags : [];
+        const tagsChanged =
+          prevTags.length !== updatedMeta.tags.length ||
+          prevTags.some((t, i) => t !== updatedMeta.tags[i]);
+        const skipFtsSync =
+          updatedMeta.title === meta.title &&
+          !tagsChanged &&
+          prevContentText !== null &&
+          prevContentText === contentText;
+        db.updateBoard(updatedMeta, contentText, { skipFtsSync });
       }
     } catch (err) {
       if (isNew) {
@@ -214,6 +225,7 @@ export async function createStorageService(
       finalized,
       updatedMeta,
       checksum,
+      serialized,
       fileSizeBytes,
       objectCount,
     };
@@ -1305,6 +1317,10 @@ export async function createStorageService(
               document.id,
               written.finalized,
               'auto',
+              {
+                checksum: written.checksum,
+                serialized: written.serialized,
+              },
             );
           }
         }

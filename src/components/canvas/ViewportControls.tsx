@@ -31,7 +31,7 @@ export function ViewportControls() {
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const onMouseDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (
         zoomMenuRef.current &&
         !zoomMenuRef.current.contains(e.target as Node)
@@ -39,8 +39,8 @@ export function ViewportControls() {
         setZoomMenuOpen(false);
       }
     };
-    window.addEventListener('mousedown', onMouseDown);
-    return () => window.removeEventListener('mousedown', onMouseDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
   }, []);
 
   if (!activeDocument) return null;

@@ -626,6 +626,13 @@ export class StorageDatabase {
     return row ? mapBoardRow(row) : null;
   }
 
+  getBoardContentText(id: string): string | null {
+    const row = this.db
+      .prepare('SELECT content_text FROM boards WHERE id = ?')
+      .get(id);
+    return row ? asString(row.content_text) : null;
+  }
+
   getNextBoardSortOrder(notebookId: string, sectionId: string | null): number {
     if (sectionId === null) {
       const row = this.db
@@ -681,7 +688,11 @@ export class StorageDatabase {
     });
   }
 
-  updateBoard(meta: BoardMeta, contentText?: string): void {
+  updateBoard(
+    meta: BoardMeta,
+    contentText?: string,
+    options?: { skipFtsSync?: boolean },
+  ): void {
     this.runInTransaction(() => {
       const layoutMode: CanvasLayoutMode =
         meta.layoutMode === 'paper' ? 'paper' : 'infinite';
@@ -745,7 +756,9 @@ export class StorageDatabase {
             meta.id,
           );
       }
-      this.syncBoardFts(meta.id);
+      if (!options?.skipFtsSync) {
+        this.syncBoardFts(meta.id);
+      }
     });
   }
 

@@ -36,6 +36,7 @@ import type { CanvasLayoutMode, Point } from './types/document';
 
 export default function App() {
   const activeDocument = useWorkspaceStore((s) => s.activeDocument);
+  const activeModal = useWorkspaceStore((s) => s.activeModal);
   const loadingBoard = useWorkspaceStore((s) => s.loadingBoard);
   const loadError = useWorkspaceStore((s) => s.loadError);
   const toolState = useWorkspaceStore((s) => s.toolState);
@@ -48,6 +49,7 @@ export default function App() {
   const setCursorWorld = useWorkspaceStore((s) => s.setCursorWorld);
   const setHistoryStatus = useWorkspaceStore((s) => s.setHistoryStatus);
   const setActiveTool = useWorkspaceStore((s) => s.setActiveTool);
+  const setIsDrawing = useWorkspaceStore((s) => s.setIsDrawing);
   const setInlineEditingObjectId = useWorkspaceStore(
     (s) => s.setInlineEditingObjectId,
   );
@@ -511,7 +513,11 @@ export default function App() {
                 }
                 onSelectionChange={setSelectedObjectIds}
                 onCameraChange={setCamera}
-                onCursorWorldMove={setCursorWorld}
+                onCursorWorldMove={
+                  settings.canvasDefaults.showCoordinates
+                    ? setCursorWorld
+                    : undefined
+                }
                 onHistoryChange={(h) =>
                   setHistoryStatus({
                     canUndo: h.canUndo,
@@ -522,8 +528,14 @@ export default function App() {
                 }
                 onContextMenu={(evt) => setCanvasContextMenu(evt)}
                 onToolAutoSwitch={(tool) => setActiveTool(tool)}
-                onPenDiagnostics={(sample) => setLastPenDiagnostic(sample)}
+                onPenDiagnostics={
+                  activeModal === 'settings' ? setLastPenDiagnostic : undefined
+                }
                 onInlineEditChange={(id) => setInlineEditingObjectId(id)}
+                onDrawingStateChange={(active) => {
+                  setIsDrawing(active);
+                  if (active) setCanvasContextMenu(null);
+                }}
                 onRequestImageInsert={(worldPos) =>
                   void handleImportImage(worldPos)
                 }

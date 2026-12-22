@@ -18,6 +18,19 @@ import type {
   ViewportSize,
 } from './types';
 
+interface CachedMinimapScene {
+  objectsRef: BoardDocument['objects'];
+  objectOrderRef: BoardDocument['objectOrder'];
+  backgroundRef: BoardDocument['background'];
+  worldBoundsKey: string;
+  cssW: number;
+  cssH: number;
+  dpr: number;
+  canvas: HTMLCanvasElement;
+}
+
+const minimapSceneCache = new WeakMap<HTMLCanvasElement, CachedMinimapScene>();
+
 export function renderBoardMinimap(
   canvas: HTMLCanvasElement,
   doc: BoardDocument,
@@ -75,17 +88,72 @@ export function renderBoardMinimap(
     zoom: scale,
   };
 
+  const worldBoundsKey = `${Math.round(worldBounds.x)}:${Math.round(worldBounds.y)}:${Math.round(worldBounds.width)}:${Math.round(worldBounds.height)}`;
+
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
 
-  // Board surface + scaled objects
-  renderBoardToCanvas(ctx, doc, miniCamera, { width: cssW, height: cssH }, {
-    includeBackground: false,
-    transparent: false,
-    resolveImage,
-    quality: 'balanced',
-  });
+  // Blit cached board scene offscreen when only camera changed
+  let renderedFromCache = false;
+  if (typeof document !== 'undefined') {
+    const cached = minimapSceneCache.get(canvas);
+    const cacheHit =
+      cached &&
+      cached.objectsRef === doc.objects &&
+      cached.objectOrderRef === doc.objectOrder &&
+      cached.backgroundRef === doc.background &&
+      cached.worldBoundsKey === worldBoundsKey &&
+      cached.cssW === cssW &&
+      cached.cssH === cssH &&
+      cached.dpr === dpr;
+
+    if (cacheHit && cached) {
+      ctx.drawImage(cached.canvas, 0, 0, cssW, cssH);
+      renderedFromCache = true;
+    } else {
+      const offscreen =
+        cached && cached.canvas.width === targetW && cached.canvas.height === targetH
+          ? cached.canvas
+          : document.createElement('canvas');
+      if (offscreen.width !== targetW) offscreen.width = targetW;
+      if (offscreen.height !== targetH) offscreen.height = targetH;
+      const offCtx = offscreen.getContext('2d');
+      if (offCtx) {
+        offCtx.save();
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        offCtx.clearRect(0, 0, cssW, cssH);
+        renderBoardToCanvas(offCtx, doc, miniCamera, { width: cssW, height: cssH }, {
+          includeBackground: false,
+          transparent: false,
+          resolveImage,
+          quality: 'balanced',
+        });
+        offCtx.restore();
+        minimapSceneCache.set(canvas, {
+          objectsRef: doc.objects,
+          objectOrderRef: doc.objectOrder,
+          backgroundRef: doc.background,
+          worldBoundsKey,
+          cssW,
+          cssH,
+          dpr,
+          canvas: offscreen,
+        });
+        ctx.drawImage(offscreen, 0, 0, cssW, cssH);
+        renderedFromCache = true;
+      }
+    }
+  }
+
+  if (!renderedFromCache) {
+    renderBoardToCanvas(ctx, doc, miniCamera, { width: cssW, height: cssH }, {
+      includeBackground: false,
+      transparent: false,
+      resolveImage,
+      quality: 'balanced',
+    });
+  }
 
   // Current viewport frame overlay
   const vpRect: Bounds = {

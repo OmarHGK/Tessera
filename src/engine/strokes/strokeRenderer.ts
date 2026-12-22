@@ -7,13 +7,10 @@
  * dark-background-aware highlighter blending.
  */
 
-import type { Camera, InkObject, InkPoint } from '../../types/document';
+import type { Camera, InkObject, InkPoint, Point } from '../../types/document';
 import type { PenToolSettings } from '../../types/tools';
 import type { StrokeOutlineResult, ViewportSize } from '../types';
-import {
-  buildStrokeOutlineDetailed,
-  createInkObjectFromPoints,
-} from './outlineBuilder';
+import { buildStrokeOutlineDetailed } from './outlineBuilder';
 
 interface ParsedRgb {
   r: number;
@@ -315,14 +312,84 @@ export function renderLiveStrokeToCanvas(
 ): void {
   if (worldPoints.length === 0) return;
 
-  const tempStroke = createInkObjectFromPoints(worldPoints, pen, 0);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const t0 = worldPoints[0].timestamp;
+
+  for (let i = 0; i < worldPoints.length; i++) {
+    const p = worldPoints[i];
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const localPoints: InkPoint[] = new Array(worldPoints.length);
+  for (let i = 0; i < worldPoints.length; i++) {
+    const p = worldPoints[i];
+    localPoints[i] = {
+      x: p.x - minX,
+      y: p.y - minY,
+      pressure: pen.pressureEnabled ? p.pressure : 0.5,
+      tiltX: pen.tiltEnabled ? p.tiltX : 0,
+      tiltY: pen.tiltEnabled ? p.tiltY : 0,
+      timestamp: Math.max(0, p.timestamp - t0),
+    };
+  }
+
+  const maxWidth = Math.max(0.5, pen.size);
+  const clampedMinRatio = pen.minWidthRatio < 0.05 ? 0.05 : pen.minWidthRatio > 1 ? 1 : pen.minWidthRatio;
+  const minWidth = Math.max(0.25, maxWidth * clampedMinRatio);
+  const clampedOpacity = pen.opacity < 0.05 ? 0.05 : pen.opacity > 1 ? 1 : pen.opacity;
+
+  const tempStroke: InkObject = {
+    id: '__live_stroke__',
+    type: 'ink',
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+    rotation: 0,
+    zIndex: 0,
+    layerId: 'layer-default',
+    locked: false,
+    visible: true,
+    opacity: clampedOpacity,
+    createdAt: '',
+    updatedAt: '',
+    points: localPoints,
+    toolPreset: pen.tool,
+    color: pen.color,
+    minWidth,
+    maxWidth,
+    smoothing: pen.smoothing,
+    streamline: pen.streamline,
+    pressureCurve: pen.pressureCurve.points
+      ? {
+          ...pen.pressureCurve,
+          points: [
+            { ...pen.pressureCurve.points[0] },
+            { ...pen.pressureCurve.points[1] },
+            { ...pen.pressureCurve.points[2] },
+            { ...pen.pressureCurve.points[3] },
+          ] as [Point, Point, Point, Point],
+        }
+      : { ...pen.pressureCurve },
+    taper: { ...pen.taper },
+    blendMode: pen.blendMode,
+    nibAngle: pen.nibAngle,
+    textureIntensity: pen.textureIntensity,
+  };
+
   ctx.save();
   ctx.translate(viewport.width * 0.5, viewport.height * 0.5);
   ctx.scale(camera.zoom, camera.zoom);
   ctx.translate(-camera.x, -camera.y);
   renderInkStrokeToCanvas(ctx, tempStroke, {
     backgroundColor,
-    quality: 'high',
+    quality: worldPoints.length > 160 ? 'balanced' : 'high',
   });
   ctx.restore();
 }

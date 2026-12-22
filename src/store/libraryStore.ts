@@ -75,6 +75,7 @@ export interface LibraryStoreState {
   // Board actions
   createBoard: (input: CreateBoardInput) => Promise<BoardMeta>;
   updateBoardMeta: (id: string, patch: UpdateBoardInput) => Promise<BoardMeta>;
+  patchBoardMetaInTree: (boardId: string, patch: Partial<BoardMeta>) => void;
   duplicateBoard: (input: DuplicateBoardInput) => Promise<BoardMeta>;
   deleteBoard: (id: string) => Promise<void>;
   moveBoard: (input: MoveBoardInput) => Promise<BoardMeta>;
@@ -367,6 +368,51 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
     const updated = await api.library.toggleFavorite(boardId);
     await get().loadTree();
     return updated;
+  },
+
+  patchBoardMetaInTree: (boardId, patch) => {
+    set((state) => {
+      let changed = false;
+      const patchIfMatch = (b: BoardMeta): BoardMeta => {
+        if (b.id !== boardId) return b;
+        changed = true;
+        return { ...b, ...patch };
+      };
+
+      const notebooks = state.tree.notebooks.map((nb) => {
+        let nbChanged = false;
+        const directBoards = nb.directBoards.map((b) => {
+          const next = patchIfMatch(b);
+          if (next !== b) nbChanged = true;
+          return next;
+        });
+        const sections = nb.sections.map((sec) => {
+          let secChanged = false;
+          const boards = sec.boards.map((b) => {
+            const next = patchIfMatch(b);
+            if (next !== b) secChanged = true;
+            return next;
+          });
+          if (!secChanged) return sec;
+          nbChanged = true;
+          return { ...sec, boards };
+        });
+        if (!nbChanged) return nb;
+        return { ...nb, directBoards, sections };
+      });
+
+      const favorites = state.tree.favorites.map(patchIfMatch);
+      const recentBoards = state.tree.recentBoards.map(patchIfMatch);
+      if (!changed) return {};
+      return {
+        tree: {
+          ...state.tree,
+          notebooks,
+          favorites,
+          recentBoards,
+        },
+      };
+    });
   },
 
   setSearchQuery: async (query) => {

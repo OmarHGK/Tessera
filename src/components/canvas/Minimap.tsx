@@ -10,12 +10,15 @@ const MINIMAP_H = 128;
 export function Minimap() {
   const activeDocument = useWorkspaceStore((s) => s.activeDocument);
   const camera = useWorkspaceStore((s) => s.camera);
+  const isDrawing = useWorkspaceStore((s) => s.isDrawing);
   const minimapVisible = useWorkspaceStore((s) => s.minimapVisible);
   const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const transformRef = useRef<MinimapTransform | null>(null);
   const draggingRef = useRef(false);
+  const docTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastDocIdRef = useRef<string | null>(null);
 
   const drawMinimap = useCallback(() => {
     const canvas = canvasRef.current;
@@ -108,11 +111,42 @@ export function Minimap() {
     };
   }, [activeDocument, camera]);
 
+  // Camera-only updates hit the offscreen scene cache and stay instant via rAF
   useEffect(() => {
-    if (!minimapVisible) return;
+    if (!minimapVisible || !activeDocument) return;
     const frame = requestAnimationFrame(drawMinimap);
     return () => cancelAnimationFrame(frame);
-  }, [minimapVisible, drawMinimap]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minimapVisible, camera]);
+
+  // Document updates are debounced and deferred while actively drawing
+  useEffect(() => {
+    if (!minimapVisible || !activeDocument) return;
+    if (docTimerRef.current !== null) {
+      clearTimeout(docTimerRef.current);
+      docTimerRef.current = null;
+    }
+
+    if (lastDocIdRef.current !== activeDocument.id) {
+      lastDocIdRef.current = activeDocument.id;
+      const frame = requestAnimationFrame(drawMinimap);
+      return () => cancelAnimationFrame(frame);
+    }
+
+    if (isDrawing) return;
+
+    docTimerRef.current = setTimeout(() => {
+      docTimerRef.current = null;
+      requestAnimationFrame(drawMinimap);
+    }, 220);
+
+    return () => {
+      if (docTimerRef.current !== null) {
+        clearTimeout(docTimerRef.current);
+        docTimerRef.current = null;
+      }
+    };
+  }, [minimapVisible, activeDocument, isDrawing, drawMinimap]);
 
   if (!activeDocument || !minimapVisible) return null;
 

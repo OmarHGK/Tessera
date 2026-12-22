@@ -33,6 +33,7 @@ import {
   getEffectivePaperLayout,
   getInitialPaperCamera,
   getPaperFillCamera,
+  getPaperPageRects,
   getPaperTotalBounds,
 } from '../utils/paperLayout';
 import { renderBackgroundToCanvas } from './backgroundRenderer';
@@ -95,7 +96,7 @@ import {
 } from './objectHelpers';
 import { renderInteractiveOverlay } from './overlayRenderer';
 import { AssetImageCache } from './renderers/assetCache';
-import { renderBoardToCanvas } from './renderers/objectRenderer';
+import { renderBoardToCanvas, renderObjectToCanvas } from './renderers/objectRenderer';
 import { SpatialIndex } from './spatialIndex';
 import { createInkObjectFromPoints } from './strokes/outlineBuilder';
 import { isDarkColor } from './strokes/strokeRenderer';
@@ -205,6 +206,8 @@ interface EngineRuntime {
   activeTouches: Map<number, Point>;
   activePenPointerId: number | null;
   lastPenTimestamp: number;
+  lastDrawTimestamp: number;
+  isInteracting: boolean;
   spacePressed: boolean;
   interaction: InteractionMode;
   hoverObjectId: string | null;
@@ -220,6 +223,8 @@ interface EngineRuntime {
   hiddenDuringErase: Set<string>;
   editingObjectId: string | null;
   dirty: { bg: boolean; scene: boolean; overlay: boolean };
+  pendingSceneAppends: CanvasObject[];
+  sceneCanvasInitialized: boolean;
   paperAutoFillActive: boolean;
   paperInitialFillApplied: boolean;
   viewportMeasured: boolean;
@@ -378,6 +383,7 @@ export const CanvasViewport = React.forwardRef<
     onToolAutoSwitch,
     onPenDiagnostics,
     onInlineEditChange,
+    onDrawingStateChange,
     onRequestImageInsert,
     onControllerReady,
   } = props;
@@ -407,6 +413,7 @@ export const CanvasViewport = React.forwardRef<
     onToolAutoSwitch,
     onPenDiagnostics,
     onInlineEditChange,
+    onDrawingStateChange,
     onRequestImageInsert,
     assetResolver,
   });
@@ -420,6 +427,7 @@ export const CanvasViewport = React.forwardRef<
     onToolAutoSwitch,
     onPenDiagnostics,
     onInlineEditChange,
+    onDrawingStateChange,
     onRequestImageInsert,
     assetResolver,
   };
@@ -476,6 +484,8 @@ export const CanvasViewport = React.forwardRef<
       activeTouches: new Map(),
       activePenPointerId: null,
       lastPenTimestamp: -10000,
+      lastDrawTimestamp: -10000,
+      isInteracting: false,
       spacePressed: false,
       interaction: { kind: 'idle' },
       hoverObjectId: null,
@@ -491,6 +501,8 @@ export const CanvasViewport = React.forwardRef<
       hiddenDuringErase: new Set(),
       editingObjectId: null,
       dirty: { bg: true, scene: true, overlay: true },
+      pendingSceneAppends: [],
+      sceneCanvasInitialized: false,
       paperAutoFillActive: Boolean(getEffectivePaperLayout(propDocument.background)),
       paperInitialFillApplied: false,
       viewportMeasured: false,
@@ -544,14 +556,16 @@ export const CanvasViewport = React.forwardRef<
     const { viewport, dpr, camera, doc } = rt;
     if (viewport.width <= 0 || viewport.height <= 0) return;
 
-    const syncBacking = (canvas: HTMLCanvasElement | null): void => {
-      if (!canvas) return;
+    const syncBacking = (canvas: HTMLCanvasElement | null): boolean => {
+      if (!canvas) return false;
       const w = Math.round(viewport.width * dpr);
       const h = Math.round(viewport.height * dpr);
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
+        return true;
       }
+      return false;
     };
 
     // Layer 1: Background
@@ -571,10 +585,11 @@ export const CanvasViewport = React.forwardRef<
       rt.dirty.bg = false;
     }
 
-    // Layer 2: Static Scene (RBush viewport-culled)
-    if (rt.dirty.scene) {
-      const sceneCanvas = sceneCanvasRef.current;
-      syncBacking(sceneCanvas);
+    // Layer 2: Static Scene (RBush viewport-culled + incremental stroke append)
+    const sceneCanvas = sceneCanvasRef.current;
+    const sceneResized = syncBacking(sceneCanvas);
+    if (rt.dirty.scene || sceneResized || !rt.sceneCanvasInitialized) {
+      rt.pendingSceneAppends = [];
       const ctx = getCanvas2D(sceneCanvas);
       if (ctx) {
         ctx.save();
@@ -592,7 +607,56 @@ export const CanvasViewport = React.forwardRef<
         });
         ctx.restore();
       }
+      rt.sceneCanvasInitialized = true;
       rt.dirty.scene = false;
+    } else if (rt.pendingSceneAppends.length > 0) {
+      const appends = rt.pendingSceneAppends;
+      rt.pendingSceneAppends = [];
+      const ctx = getCanvas2D(sceneCanvas);
+      if (ctx) {
+        const paper = getEffectivePaperLayout(doc.background);
+        const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
+        const quality = settingsRef.current.canvasDefaults.renderQuality;
+        const renderContext = {
+          objects: doc.objects,
+          backgroundColor: doc.background.backgroundColor,
+          resolveImage,
+          quality,
+          editingObjectId: rt.editingObjectId,
+        };
+
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.beginPath();
+        ctx.rect(0, 0, viewport.width, viewport.height);
+        ctx.clip();
+        ctx.translate(viewport.width * 0.5, viewport.height * 0.5);
+        ctx.scale(camera.zoom, camera.zoom);
+        ctx.translate(-camera.x, -camera.y);
+        if (paper) {
+          const pages = getPaperPageRects(paper);
+          ctx.beginPath();
+          for (const p of pages) {
+            ctx.rect(p.sheet.x, p.sheet.y, p.sheet.width, p.sheet.height);
+          }
+          ctx.clip();
+        }
+        for (let i = 0; i < appends.length; i++) {
+          const obj = appends[i];
+          if (!obj || !obj.visible || obj.type === 'group') continue;
+          const layer = obj.layerId ? layerMap.get(obj.layerId) : undefined;
+          if (layer && !layer.visible) continue;
+          if (layer && layer.opacity < 1) {
+            ctx.save();
+            ctx.globalAlpha = layer.opacity;
+            renderObjectToCanvas(ctx, obj, renderContext);
+            ctx.restore();
+          } else {
+            renderObjectToCanvas(ctx, obj, renderContext);
+          }
+        }
+        ctx.restore();
+      }
     }
 
     // Layer 3: Low-latency interactive overlay & live ink
@@ -652,9 +716,13 @@ export const CanvasViewport = React.forwardRef<
         rt.dirty.bg = true;
         rt.dirty.scene = true;
         rt.dirty.overlay = true;
+        rt.pendingSceneAppends = [];
       } else {
         if (layers.bg) rt.dirty.bg = true;
-        if (layers.scene) rt.dirty.scene = true;
+        if (layers.scene) {
+          rt.dirty.scene = true;
+          rt.pendingSceneAppends = [];
+        }
         if (layers.overlay) rt.dirty.overlay = true;
       }
       if (rt.rafId === null && typeof requestAnimationFrame !== 'undefined') {
@@ -735,8 +803,21 @@ export const CanvasViewport = React.forwardRef<
     [setCameraInternal],
   );
 
+  const setDrawingActive = React.useCallback((rt: EngineRuntime, active: boolean) => {
+    if (rt.isInteracting === active) return;
+    rt.isInteracting = active;
+    callbacksRef.current.onDrawingStateChange?.(active);
+  }, []);
+
   const commitCommand = React.useCallback(
-    (command: CanvasCommand, options?: { alreadyExecutedDoc?: BoardDocument; refreshBg?: boolean }) => {
+    (
+      command: CanvasCommand,
+      options?: {
+        alreadyExecutedDoc?: BoardDocument;
+        refreshBg?: boolean;
+        incrementalAppend?: CanvasObject[];
+      },
+    ) => {
       const rt = runtimeRef.current;
       if (!rt) return;
       let nextDoc: BoardDocument;
@@ -748,7 +829,16 @@ export const CanvasViewport = React.forwardRef<
       }
       nextDoc = { ...nextDoc, camera: { ...rt.camera } };
       rt.doc = nextDoc;
-      rt.spatialIndex.rebuild(nextDoc);
+
+      const appends = options?.incrementalAppend;
+      if (appends && appends.length > 0) {
+        for (let i = 0; i < appends.length; i++) {
+          const obj = nextDoc.objects[appends[i].id] ?? appends[i];
+          rt.spatialIndex.upsert(obj, nextDoc.objects);
+        }
+      } else {
+        rt.spatialIndex.rebuild(nextDoc);
+      }
 
       // Prune deleted IDs from selection
       const validSel = rt.selectedIds.filter((id) => Boolean(nextDoc.objects[id]));
@@ -757,11 +847,26 @@ export const CanvasViewport = React.forwardRef<
         callbacksRef.current.onSelectionChange?.([...validSel]);
       }
 
-      scheduleRender({
-        bg: Boolean(options?.refreshBg),
-        scene: true,
-        overlay: true,
-      });
+      const canIncrementalAppend =
+        Boolean(appends && appends.length > 0) &&
+        !rt.dirty.scene &&
+        rt.sceneCanvasInitialized &&
+        rt.hiddenDuringErase.size === 0 &&
+        !rt.editingObjectId &&
+        !options?.refreshBg;
+
+      if (canIncrementalAppend && appends) {
+        for (let i = 0; i < appends.length; i++) {
+          rt.pendingSceneAppends.push(nextDoc.objects[appends[i].id] ?? appends[i]);
+        }
+        scheduleRender({ overlay: true });
+      } else {
+        scheduleRender({
+          bg: Boolean(options?.refreshBg),
+          scene: true,
+          overlay: true,
+        });
+      }
       if (options?.refreshBg) {
         syncCursor(rt);
       }
@@ -861,12 +966,15 @@ export const CanvasViewport = React.forwardRef<
       rt.history.clear();
       rt.selectedIds = [];
       rt.interaction = { kind: 'idle' };
+      setDrawingActive(rt, false);
       rt.liveStrokePoints = [];
       rt.draftObject = null;
       rt.marqueeBounds = null;
       rt.lassoPoints = [];
       rt.snapGuides = [];
       rt.hiddenDuringErase.clear();
+      rt.pendingSceneAppends = [];
+      rt.sceneCanvasInitialized = false;
       const nextPaper = getEffectivePaperLayout(propDocument.background);
       rt.paperAutoFillActive = Boolean(nextPaper);
       rt.paperInitialFillApplied = false;
@@ -887,10 +995,16 @@ export const CanvasViewport = React.forwardRef<
       // External update to same board (e.g., store updated title/background/objects)
       const prevPaper = getEffectivePaperLayout(rt.doc.background);
       const nextPaper = getEffectivePaperLayout(propDocument.background);
+      const objectsChanged =
+        propDocument.objects !== rt.doc.objects ||
+        propDocument.objectOrder !== rt.doc.objectOrder;
       const bgChanged =
+        propDocument.background !== rt.doc.background &&
         JSON.stringify(propDocument.background) !== JSON.stringify(rt.doc.background);
       rt.doc = { ...propDocument, camera: { ...rt.camera } };
-      rt.spatialIndex.rebuild(rt.doc);
+      if (objectsChanged) {
+        rt.spatialIndex.rebuild(rt.doc);
+      }
       if (
         nextPaper &&
         rt.viewportMeasured &&
@@ -903,9 +1017,11 @@ export const CanvasViewport = React.forwardRef<
         rt.paperAutoFillActive = false;
         rt.paperInitialFillApplied = false;
       }
-      scheduleRender({ bg: bgChanged, scene: true, overlay: true });
+      if (bgChanged || objectsChanged) {
+        scheduleRender({ bg: bgChanged, scene: objectsChanged, overlay: objectsChanged });
+      }
     }
-  }, [propDocument, applyPaperFillCamera, emitHistory, scheduleRender]);
+  }, [propDocument, applyPaperFillCamera, emitHistory, scheduleRender, setDrawingActive]);
 
   React.useEffect(() => {
     if (controlledSelectedIds) {
@@ -1042,8 +1158,9 @@ export const CanvasViewport = React.forwardRef<
         cancelAnimationFrame(rt.rafId);
         rt.rafId = null;
       }
+      setDrawingActive(rt, false);
     };
-  }, [applyPaperFillCamera, scheduleRender, setCameraInternal, syncCursor]);
+  }, [applyPaperFillCamera, scheduleRender, setCameraInternal, setDrawingActive, syncCursor]);
 
   // -------------------------------------------------------------------------
   // Imperative CanvasController API
@@ -1713,6 +1830,19 @@ export const CanvasViewport = React.forwardRef<
 
     emitPenDiagnostic(e, 1);
 
+    // Suppress browser/Windows Ink press-and-hold text selection & context menus on pen/touch input
+    if (e.button !== 2 && (e.pointerType === 'pen' || e.pointerType === 'touch')) {
+      e.preventDefault();
+      if (
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== containerRef.current &&
+        document.activeElement !== inlineTextareaRef.current
+      ) {
+        document.activeElement.blur();
+      }
+    }
+
     // Track pen timestamps for palm rejection & cancel any active touch pan/pinch cleanly
     if (e.pointerType === 'pen') {
       rt.lastPenTimestamp = performance.now();
@@ -1811,6 +1941,8 @@ export const CanvasViewport = React.forwardRef<
         isPen: e.pointerType === 'pen',
         clampBounds,
       };
+      rt.lastDrawTimestamp = performance.now();
+      setDrawingActive(rt, true);
       scheduleRender({ overlay: true });
       return;
     }
@@ -1837,6 +1969,8 @@ export const CanvasViewport = React.forwardRef<
         lastWorld: worldPt,
         erasedIds,
       };
+      rt.lastDrawTimestamp = performance.now();
+      setDrawingActive(rt, true);
       scheduleRender({ scene: hits.length > 0, overlay: true });
       return;
     }
@@ -1897,6 +2031,7 @@ export const CanvasViewport = React.forwardRef<
               waypointIndex: handleHit.kind === 'connector-waypoint' ? handleHit.index : -1,
               beforeSnapshot: captureTransformSnapshot(conn),
             };
+            setDrawingActive(rt, true);
             return;
           }
         }
@@ -1921,6 +2056,7 @@ export const CanvasViewport = React.forwardRef<
               targetIds: unlockedIds,
               beforeSnapshots,
             };
+            setDrawingActive(rt, true);
             return;
           }
         }
@@ -1942,6 +2078,7 @@ export const CanvasViewport = React.forwardRef<
               beforeSnapshots,
               beforeBox: { ...selBounds },
             };
+            setDrawingActive(rt, true);
             return;
           }
         }
@@ -2029,6 +2166,7 @@ export const CanvasViewport = React.forwardRef<
       snappedStartPort,
       clampBounds: createClampBounds,
     };
+    setDrawingActive(rt, true);
     scheduleRender({ overlay: true });
   };
 
@@ -2074,6 +2212,7 @@ export const CanvasViewport = React.forwardRef<
       beforeBounds,
       hasMoved: false,
     };
+    setDrawingActive(rt, true);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -2180,7 +2319,9 @@ export const CanvasViewport = React.forwardRef<
 
     if (mode.kind === 'draw') {
       if (mode.pointerId !== e.pointerId) return;
-      if (mode.isPen) rt.lastPenTimestamp = performance.now();
+      const moveTs = performance.now();
+      rt.lastDrawTimestamp = moveTs;
+      if (mode.isPen) rt.lastPenTimestamp = moveTs;
 
       const nativeEv = e.nativeEvent;
       const coalesced =
@@ -2192,12 +2333,17 @@ export const CanvasViewport = React.forwardRef<
 
       emitPenDiagnostic(nativeEv, events.length);
 
+      const rect = containerRef.current?.getBoundingClientRect();
+      const minStepDist = 0.7 / Math.max(0.5, rt.camera.zoom);
+
       for (const ev of events) {
-        const sp = getLocalScreenPoint(ev);
+        const sp = rect
+          ? { x: ev.clientX - rect.left, y: ev.clientY - rect.top }
+          : { x: ev.clientX, y: ev.clientY };
         const rawWp = screenToWorld(sp, rt.camera, rt.viewport);
         const wp = mode.clampBounds ? clampPointToBounds(rawWp, mode.clampBounds) : rawWp;
         const last = rt.liveStrokePoints[rt.liveStrokePoints.length - 1];
-        if (last && Math.hypot(wp.x - last.x, wp.y - last.y) < 0.35 / Math.max(0.5, rt.camera.zoom)) {
+        if (last && Math.hypot(wp.x - last.x, wp.y - last.y) < minStepDist) {
           continue;
         }
         const pressure =
@@ -2212,7 +2358,7 @@ export const CanvasViewport = React.forwardRef<
           pressure,
           tiltX: ev.tiltX ?? 0,
           tiltY: ev.tiltY ?? 0,
-          timestamp: ev.timeStamp || performance.now(),
+          timestamp: ev.timeStamp || moveTs,
         });
       }
       scheduleRender({ overlay: true });
@@ -2221,6 +2367,7 @@ export const CanvasViewport = React.forwardRef<
 
     if (mode.kind === 'erase') {
       if (mode.pointerId !== e.pointerId) return;
+      rt.lastDrawTimestamp = performance.now();
       const eraseInkOnly =
         ts.eraser.mode === 'stroke' ? ts.eraser.eraseInkOnly : false;
       const hits = hitTestEraserSegment(
@@ -2624,6 +2771,7 @@ export const CanvasViewport = React.forwardRef<
     const ts = toolStateRef.current;
     rt.interaction = { kind: 'idle' };
     rt.snapGuides = [];
+    setDrawingActive(rt, false);
 
     if (mode.kind === 'pan') {
       syncCursor(rt, ts);
@@ -2634,7 +2782,9 @@ export const CanvasViewport = React.forwardRef<
     if (mode.kind === 'draw') {
       const pts = rt.liveStrokePoints;
       rt.liveStrokePoints = [];
-      if (!cancelled && pts.length > 0 && isInkTool(ts.activeTool)) {
+      rt.lastDrawTimestamp = performance.now();
+      const shouldCommit = (!cancelled || (mode.isPen && pts.length >= 2)) && pts.length > 0;
+      if (shouldCommit && isInkTool(ts.activeTool)) {
         const basePen = ts.pens[ts.activeTool];
         const effectivePen = {
           ...basePen,
@@ -2647,7 +2797,9 @@ export const CanvasViewport = React.forwardRef<
           rt.doc.objectOrder.length,
           rt.doc.layers[0]?.id ?? 'layer-default',
         );
-        commitCommand(new AddObjectsCommand([inkObj], 'Draw Stroke'));
+        commitCommand(new AddObjectsCommand([inkObj], 'Draw Stroke'), {
+          incrementalAppend: [inkObj],
+        });
       } else {
         scheduleRender({ overlay: true });
       }
@@ -2657,6 +2809,7 @@ export const CanvasViewport = React.forwardRef<
     if (mode.kind === 'erase') {
       const erased = [...mode.erasedIds];
       rt.hiddenDuringErase.clear();
+      rt.lastDrawTimestamp = performance.now();
       if (!cancelled && erased.length > 0) {
         const cmd = createDeleteWithConnectorsCommand(rt.doc, erased, 'Erase');
         commitCommand(cmd);
@@ -2951,6 +3104,8 @@ export const CanvasViewport = React.forwardRef<
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     const rt = runtimeRef.current;
     if (!rt) return;
+    const activeTool = toolStateRef.current.activeTool;
+    if (activeTool !== 'select' && activeTool !== 'text') return;
     const screenPt = getLocalScreenPoint(e);
     const worldPt = screenToWorld(screenPt, rt.camera, rt.viewport);
 
@@ -2992,12 +3147,30 @@ export const CanvasViewport = React.forwardRef<
     e.preventDefault();
     const rt = runtimeRef.current;
     if (!rt) return;
+    const nativePointerType = (e.nativeEvent as unknown as { pointerType?: string }).pointerType;
+    const now = performance.now();
+    if (
+      rt.interaction.kind !== 'idle' ||
+      nativePointerType === 'pen' ||
+      nativePointerType === 'touch' ||
+      rt.activePenPointerId !== null ||
+      now - rt.lastPenTimestamp < 1500 ||
+      now - rt.lastDrawTimestamp < 1200
+    ) {
+      return;
+    }
     const screenPt = getLocalScreenPoint(e);
     const worldPt = screenToWorld(screenPt, rt.camera, rt.viewport);
     const hit = hitTestPoint(rt.doc, rt.spatialIndex, worldPt, rt.camera.zoom, {
       includeLocked: true,
     });
-    if (hit && !rt.selectedIds.includes(hit.id)) {
+    const activeTool = toolStateRef.current.activeTool;
+    if (
+      hit &&
+      !rt.selectedIds.includes(hit.id) &&
+      !isInkTool(activeTool) &&
+      activeTool !== 'eraser'
+    ) {
       setSelectionInternal([hit.id], true);
     }
     callbacksRef.current.onContextMenu?.({

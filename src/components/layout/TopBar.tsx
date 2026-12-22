@@ -96,7 +96,7 @@ export function TopBar({
   }, [editingTitle]);
 
   useEffect(() => {
-    const onMouseDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (
         savePopoverRef.current &&
         !savePopoverRef.current.contains(e.target as Node)
@@ -110,8 +110,8 @@ export function TopBar({
         setImportMenuOpen(false);
       }
     };
-    window.addEventListener('mousedown', onMouseDown);
-    return () => window.removeEventListener('mousedown', onMouseDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
   }, []);
 
   const beginEditTitle = () => {

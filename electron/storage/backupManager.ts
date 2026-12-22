@@ -42,22 +42,34 @@ export class BackupManager {
     boardId: string,
     document: BoardDocument,
     reason: BackupEntry['reason'] = 'manual',
+    precomputed?: { checksum: string; serialized: string },
   ): Promise<BackupEntry> {
     const now = new Date();
     const createdAt = now.toISOString();
     const backupId = createId();
     const shortTag = crypto.randomBytes(3).toString('hex');
 
-    const checksum = computeDocumentChecksum(document);
-    const normalizedDoc: BoardDocument = {
-      ...document,
-      metadata: {
-        ...document.metadata,
-        objectCount: Object.keys(document.objects).length,
-        checksum,
-      },
-    };
-    const serialized = JSON.stringify(normalizedDoc);
+    let checksum: string;
+    let serialized: string;
+    let boardTitle: string;
+
+    if (precomputed) {
+      checksum = precomputed.checksum;
+      serialized = precomputed.serialized;
+      boardTitle = document.title;
+    } else {
+      checksum = computeDocumentChecksum(document);
+      const normalizedDoc: BoardDocument = {
+        ...document,
+        metadata: {
+          ...document.metadata,
+          objectCount: Object.keys(document.objects).length,
+          checksum,
+        },
+      };
+      serialized = JSON.stringify(normalizedDoc);
+      boardTitle = normalizedDoc.title;
+    }
 
     const fileName = `${formatFilenameTimestamp(now)}-${reason}-${shortTag}.tessera`;
     const relativePath = `Backups/${boardId}/${fileName}`;
@@ -68,7 +80,7 @@ export class BackupManager {
     const entry: BackupEntry = {
       id: backupId,
       boardId,
-      boardTitle: normalizedDoc.title,
+      boardTitle,
       reason,
       filePath: relativePath,
       fileSizeBytes,

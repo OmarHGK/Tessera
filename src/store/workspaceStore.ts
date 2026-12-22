@@ -83,10 +83,12 @@ export interface HistoryStatus {
   redoLabel?: string;
 }
 
-const DEFAULT_AUTOSAVE_DEBOUNCE_MS = 1200;
+const DEFAULT_AUTOSAVE_DEBOUNCE_MS = 3500;
+const MAX_AUTOSAVE_WAIT_MS = 30_000;
 
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSavePromise: Promise<void> | null = null;
+let dirtySinceTs: number | null = null;
 
 export interface WorkspaceStoreState {
   activeDocument: BoardDocument | null;
@@ -257,6 +259,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     }
 
     clearAutosaveTimer();
+    dirtySinceTs = null;
     set({
       loadingBoard: true,
       loadError: null,
@@ -323,6 +326,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       await get().flushSave();
     }
     clearAutosaveTimer();
+    dirtySinceTs = null;
     set({
       activeDocument: null,
       activeBoardMeta: null,
@@ -335,6 +339,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   applyDocumentChange: (doc, options) => {
     const markDirty = options?.markDirty ?? true;
+    if (markDirty && dirtySinceTs === null) {
+      dirtySinceTs = Date.now();
+    }
     set((state) => ({
       activeDocument: doc,
       camera: doc.camera,
@@ -414,6 +421,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   scheduleAutosave: () => {
     clearAutosaveTimer();
     const delay = get().autosaveDebounceMs;
+    const hitMaxWait =
+      !get().isDrawing &&
+      dirtySinceTs !== null &&
+      Date.now() - dirtySinceTs >= Math.max(delay, MAX_AUTOSAVE_WAIT_MS);
+    const effectiveDelay = hitMaxWait ? 0 : delay;
+
     autosaveTimer = setTimeout(() => {
       autosaveTimer = null;
       // Never interrupt active stylus/pointer drawing; defer until pointer-up
@@ -422,7 +435,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         return;
       }
       void get().flushSave();
-    }, delay);
+    }, effectiveDelay);
   },
 
   flushSave: async () => {
@@ -451,12 +464,26 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         const result = await api.board.save(snapshot);
 
         // Only mark fully saved if no newer document arrived during the async save
+        const metaPatch = {
+          updatedAt: result.updatedAt,
+          objectCount: result.objectCount,
+          checksum: result.checksum,
+          backgroundType: snapshot.background.type,
+          backgroundColor: snapshot.background.backgroundColor,
+          layoutMode: (snapshot.background.layoutMode === 'paper'
+            ? 'paper'
+            : 'infinite') as 'paper' | 'infinite',
+        };
+        let docChangedDuringSave = false;
         set((state) => {
           const stillSameBoard = state.activeDocument?.id === snapshot.id;
           if (!stillSameBoard) return {};
-          const docChangedDuringSave =
+          docChangedDuringSave =
             state.activeDocument !== doc &&
             state.activeDocument?.updatedAt !== doc.updatedAt;
+          if (!docChangedDuringSave) {
+            dirtySinceTs = null;
+          }
           return {
             saveStatus: docChangedDuringSave ? 'unsaved' : 'saved',
             isDirty: docChangedDuringSave,
@@ -465,19 +492,14 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
             activeBoardMeta: state.activeBoardMeta
               ? {
                   ...state.activeBoardMeta,
-                  updatedAt: result.updatedAt,
-                  objectCount: result.objectCount,
-                  checksum: result.checksum,
-                  backgroundType: snapshot.background.type,
-                  backgroundColor: snapshot.background.backgroundColor,
-                  layoutMode: snapshot.background.layoutMode === 'paper' ? 'paper' : 'infinite',
+                  ...metaPatch,
                 }
               : null,
           };
         });
 
-        // Refresh library metadata quietly so sidebar counts & background dots stay accurate
-        void useLibraryStore.getState().loadTree();
+        // Patch library tree in-memory so sidebar counts & background dots stay accurate without IPC reload flicker
+        useLibraryStore.getState().patchBoardMetaInTree(snapshot.id, metaPatch);
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Failed to save board to disk';
@@ -697,12 +719,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   },
 
   setCamera: (camera) => {
-    set((state) => ({
-      camera,
-      activeDocument: state.activeDocument
-        ? { ...state.activeDocument, camera }
-        : null,
-    }));
+    set({ camera });
   },
 
   setCursorWorld: (pt) => {
