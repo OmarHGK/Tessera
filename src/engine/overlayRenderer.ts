@@ -280,7 +280,21 @@ export function renderInteractiveOverlay(
     const pillY = Math.max(8, Math.min(viewport.height - pillH - 8, anchorS.y - pillH - 10));
 
     ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, 11);
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(pillX, pillY, pillW, pillH, 11);
+    } else {
+      const r = 11;
+      ctx.moveTo(pillX + r, pillY);
+      ctx.lineTo(pillX + pillW - r, pillY);
+      ctx.arcTo(pillX + pillW, pillY, pillX + pillW, pillY + r, r);
+      ctx.lineTo(pillX + pillW, pillY + pillH - r);
+      ctx.arcTo(pillX + pillW, pillY + pillH, pillX + pillW - r, pillY + pillH, r);
+      ctx.lineTo(pillX + r, pillY + pillH);
+      ctx.arcTo(pillX, pillY + pillH, pillX, pillY + pillH - r, r);
+      ctx.lineTo(pillX, pillY + r);
+      ctx.arcTo(pillX, pillY, pillX + r, pillY, r);
+      ctx.closePath();
+    }
     ctx.fillStyle = darkSurface ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.94)';
     ctx.fill();
     ctx.strokeStyle = darkSurface ? 'rgba(96, 165, 250, 0.65)' : 'rgba(37, 99, 235, 0.45)';

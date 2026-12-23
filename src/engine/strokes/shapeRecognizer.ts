@@ -42,6 +42,8 @@ export interface ShapeRecognitionStyle {
   layerId?: string;
   endArrowhead?: ArrowheadStyle;
   clampBounds?: Bounds;
+  /** Current camera zoom (defaults to 1) so minimum stroke thresholds track screen pixels. */
+  zoom?: number;
 }
 
 export interface RecognizedShapeResult {
@@ -288,17 +290,6 @@ function computePolygonFitErrors(
   };
 }
 
-function rotatePointAround(p: Point, center: Point, angle: number): Point {
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const dx = p.x - center.x;
-  const dy = p.y - center.y;
-  return {
-    x: center.x + dx * cos - dy * sin,
-    y: center.y + dx * sin + dy * cos,
-  };
-}
-
 function makeShapeVerts(
   center: Point,
   width: number,
@@ -336,6 +327,7 @@ function simplifyClosedPolygon(
   loopPts: readonly Point[],
   centroid: Point,
   bboxDiag: number,
+  invZoom: number,
 ): Point[] {
   // Rotate loop to start at the point furthest from centroid to prevent fake mid-edge corners
   let farIdx = 0;
@@ -353,12 +345,20 @@ function simplifyClosedPolygon(
   }
   rotated.push({ x: rotated[0].x, y: rotated[0].y });
 
-  const epsilon = Math.max(4, 0.045 * bboxDiag);
+  const loopBounds = computePointsBounds(loopPts);
+  const minDim = Math.min(loopBounds.width, loopBounds.height);
+  const epsilon = Math.max(
+    3 * invZoom,
+    Math.min(0.045 * bboxDiag, 0.28 * Math.max(8 * invZoom, minDim)),
+  );
   const rawVerts = douglasPeucker(rotated, epsilon);
   const verts = rawVerts.slice(0, -1); // remove duplicate closing vertex
 
   // Iteratively merge overly close vertices and nearly-collinear vertices
-  const minEdge = 0.12 * bboxDiag;
+  const minEdge = Math.max(
+    6 * invZoom,
+    Math.min(0.12 * bboxDiag, 0.35 * Math.max(8 * invZoom, minDim)),
+  );
   const minTurnRad = 22 * DEG;
   let changed = true;
   while (changed && verts.length > 3) {
@@ -420,15 +420,36 @@ function clampShapeToBounds(
   center: Point,
   width: number,
   height: number,
+  rotation: number,
   bounds: Bounds,
 ): { x: number; y: number; width: number; height: number } {
-  const maxW = Math.max(4, bounds.width);
-  const maxH = Math.max(4, bounds.height);
-  const w = Math.min(Math.max(4, width), maxW);
-  const h = Math.min(Math.max(4, height), maxH);
-  const x = clamp(center.x - w * 0.5, bounds.x, bounds.x + bounds.width - w);
-  const y = clamp(center.y - h * 0.5, bounds.y, bounds.y + bounds.height - h);
-  return { x, y, width: w, height: h };
+  const absCos = Math.abs(Math.cos(rotation));
+  const absSin = Math.abs(Math.sin(rotation));
+  let w = Math.max(4, width);
+  let h = Math.max(4, height);
+  let rotHalfW = (w * absCos + h * absSin) * 0.5;
+  let rotHalfH = (w * absSin + h * absCos) * 0.5;
+
+  // Shrink uniformly if rotated extent exceeds bounds
+  const scaleX = rotHalfW * 2 > bounds.width ? Math.max(0.01, bounds.width / (rotHalfW * 2)) : 1;
+  const scaleY = rotHalfH * 2 > bounds.height ? Math.max(0.01, bounds.height / (rotHalfH * 2)) : 1;
+  const scale = Math.min(scaleX, scaleY);
+  if (scale < 1) {
+    w = Math.max(4, w * scale);
+    h = Math.max(4, h * scale);
+    rotHalfW = (w * absCos + h * absSin) * 0.5;
+    rotHalfH = (w * absSin + h * absCos) * 0.5;
+  }
+
+  const minCx = bounds.x + rotHalfW;
+  const maxCx = bounds.x + bounds.width - rotHalfW;
+  const minCy = bounds.y + rotHalfH;
+  const maxCy = bounds.y + bounds.height - rotHalfH;
+
+  const cx = minCx <= maxCx ? clamp(center.x, minCx, maxCx) : bounds.x + bounds.width * 0.5;
+  const cy = minCy <= maxCy ? clamp(center.y, minCy, maxCy) : bounds.y + bounds.height * 0.5;
+
+  return { x: cx - w * 0.5, y: cy - h * 0.5, width: w, height: h };
 }
 
 function buildLineOrArrowObject(
@@ -468,6 +489,7 @@ function buildLineOrArrowObject(
           ? style.endArrowhead
           : ('filled-arrow' as ArrowheadStyle)
         : ('none' as ArrowheadStyle),
+    metadata: { drawnShape: true },
   };
   return type === 'arrow'
     ? ({ ...base, type: 'arrow' } as ArrowObject)
@@ -483,8 +505,9 @@ function buildShapeObject(
   style: ShapeRecognitionStyle,
   extra?: { cornerRadius?: number; polygonSides?: number },
 ): ShapeObject {
+  const normalizedRot = normalizeAngle(rotation);
   const geom = style.clampBounds
-    ? clampShapeToBounds(center, width, height, style.clampBounds)
+    ? clampShapeToBounds(center, width, height, normalizedRot, style.clampBounds)
     : {
         x: center.x - width * 0.5,
         y: center.y - height * 0.5,
@@ -501,7 +524,7 @@ function buildShapeObject(
     y: geom.y,
     width: geom.width,
     height: geom.height,
-    rotation: normalizeAngle(rotation),
+    rotation: normalizedRot,
     zIndex: style.zIndex,
     layerId: style.layerId ?? 'layer-default',
     locked: false,
@@ -514,6 +537,7 @@ function buildShapeObject(
     strokeWidth: clamp(style.strokeWidth, 1, 24),
     strokeStyle: 'solid',
     cornerRadius: extra?.cornerRadius ?? 0,
+    metadata: { drawnShape: true },
   };
 }
 
@@ -524,11 +548,12 @@ function buildShapeObject(
 function tryRecognizeLine(
   samples: readonly Point[],
   style: ShapeRecognitionStyle,
+  invZoom: number,
 ): RecognizedShapeResult | null {
   const start = samples[0];
   const end = samples[samples.length - 1];
   const chordLen = dist(start, end);
-  if (chordLen < 36) return null;
+  if (chordLen < 36 * invZoom) return null;
 
   const pathLen = computePathLength(samples);
   if (chordLen / Math.max(1e-6, pathLen) < 0.94) return null;
@@ -542,8 +567,8 @@ function tryRecognizeLine(
   }
   const rmsDev = Math.sqrt(sumSq / samples.length);
 
-  if (maxDev > Math.max(6, 0.055 * chordLen)) return null;
-  if (rmsDev > Math.max(3.5, 0.03 * chordLen)) return null;
+  if (maxDev > Math.max(6 * invZoom, 0.055 * chordLen)) return null;
+  if (rmsDev > Math.max(3.5 * invZoom, 0.03 * chordLen)) return null;
 
   const rawAngle = Math.atan2(end.y - start.y, end.x - start.x);
   const snappedAngle = snapAngleToStep(rawAngle, Math.PI / 4, 6 * DEG);
@@ -570,23 +595,34 @@ function tryRecognizeLine(
 function tryRecognizeArrow(
   samples: readonly Point[],
   style: ShapeRecognitionStyle,
+  invZoom: number,
 ): RecognizedShapeResult | null {
   const m = samples.length;
   if (m < 10) return null;
 
   const start = samples[0];
-  const minK = Math.floor(m * 0.55);
+  const minK = Math.floor(m * 0.35);
   const maxK = Math.floor(m * 0.92);
   if (maxK <= minK) return null;
 
-  // Find candidate shaft tip index k maximizing distance from start with a direction change
-  let bestK = -1;
-  let bestDist = -1;
+  // Find the furthest shaft tip distance, then pick the FIRST occurrence near that max
+  // so retraced two-barb arrows (shaft -> barb1 -> tip -> barb2) lock onto the first tip visit.
+  let maxDist = -1;
   for (let i = minK; i <= maxK; i++) {
     const d = dist(start, samples[i]);
-    if (d > bestDist) {
-      bestDist = d;
+    if (d > maxDist) maxDist = d;
+  }
+  const tipTol = Math.max(3 * invZoom, 0.03 * maxDist);
+  let bestK = -1;
+  for (let i = minK; i <= maxK; i++) {
+    const d = dist(start, samples[i]);
+    if (d >= maxDist - tipTol) {
       bestK = i;
+      // Advance to the peak within this local visit
+      while (bestK + 1 <= maxK && dist(start, samples[bestK + 1]) > dist(start, samples[bestK])) {
+        bestK++;
+      }
+      break;
     }
   }
   if (bestK < 2 || bestK >= m - 2) return null;
@@ -596,7 +632,7 @@ function tryRecognizeArrow(
   const tailSamples = samples.slice(bestK);
 
   const shaftLen = dist(start, tip);
-  if (shaftLen < 40) return null;
+  if (shaftLen < 40 * invZoom) return null;
 
   const shaftPathLen = computePathLength(shaftSamples);
   if (shaftLen / Math.max(1e-6, shaftPathLen) < 0.92) return null;
@@ -609,8 +645,8 @@ function tryRecognizeArrow(
     sumSq += d * d;
   }
   const rmsShaftDev = Math.sqrt(sumSq / shaftSamples.length);
-  if (maxShaftDev > Math.max(7, 0.065 * shaftLen)) return null;
-  if (rmsShaftDev > Math.max(4, 0.035 * shaftLen)) return null;
+  if (maxShaftDev > Math.max(7 * invZoom, 0.065 * shaftLen)) return null;
+  if (rmsShaftDev > Math.max(4 * invZoom, 0.035 * shaftLen)) return null;
 
   // Backward unit vector along shaft (pointing back from tip toward start)
   const dirX = (tip.x - start.x) / shaftLen;
@@ -623,12 +659,13 @@ function tryRecognizeArrow(
 
   let matched = false;
   let arrowScore = 0.78;
+  const minBarbLen = 10 * invZoom;
 
   // Case A: Single-barb tail (simplified tail has 1 segment B -> C)
   const tailLen = computePathLength(tailSamples);
   const tailEnd = tailSamples[tailSamples.length - 1];
   const barbLen = dist(tip, tailEnd);
-  if (barbLen >= 10 && barbLen <= 0.42 * shaftLen) {
+  if (barbLen >= minBarbLen && barbLen <= 0.42 * shaftLen) {
     const vx = tailEnd.x - tip.x;
     const vy = tailEnd.y - tip.y;
     const cosAngle = clamp((vx * backX + vy * backY) / barbLen, -1, 1);
@@ -639,9 +676,9 @@ function tryRecognizeArrow(
         const d = pointToSegmentDistance(p, tip, tailEnd);
         if (d > maxBarbDev) maxBarbDev = d;
       }
-      if (maxBarbDev <= Math.max(5, 0.15 * barbLen) && tailLen <= barbLen * 1.35) {
+      if (maxBarbDev <= Math.max(5 * invZoom, 0.15 * barbLen) && tailLen <= barbLen * 1.35) {
         matched = true;
-        arrowScore = clamp(0.85 - maxBarbDev / Math.max(10, barbLen * 2), 0.6, 0.95);
+        arrowScore = clamp(0.85 - maxBarbDev / Math.max(10 * invZoom, barbLen * 2), 0.6, 0.95);
       }
     }
   }
@@ -681,8 +718,8 @@ function tryRecognizeArrow(
       if (
         pBack > 0 &&
         nBack > 0 &&
-        pLen >= 10 &&
-        nLen >= 10 &&
+        pLen >= minBarbLen &&
+        nLen >= minBarbLen &&
         pLen <= 0.48 * shaftLen &&
         nLen <= 0.48 * shaftLen
       ) {
@@ -729,6 +766,7 @@ function tryRecognizeArrow(
 function extractClosedLoop(
   samples: readonly Point[],
   bboxDiag: number,
+  invZoom: number,
 ): Point[] | null {
   const m = samples.length;
   const totalLen = computePathLength(samples);
@@ -737,7 +775,7 @@ function extractClosedLoop(
   // 1. Direct end-to-end closure
   const endGap = dist(samples[0], samples[m - 1]);
   let loop: Point[] | null = null;
-  if (endGap <= Math.max(24, 0.25 * bboxDiag)) {
+  if (endGap <= Math.max(24 * invZoom, 0.25 * bboxDiag)) {
     loop = samples.slice(0, m - 1);
   } else {
     // 2. Overshoot / self-intersection closure
@@ -756,7 +794,7 @@ function extractClosedLoop(
         }
       }
     }
-    if (bestI >= 0 && bestJ > bestI && bestD <= Math.max(20, 0.2 * bboxDiag)) {
+    if (bestI >= 0 && bestJ > bestI && bestD <= Math.max(20 * invZoom, 0.2 * bboxDiag)) {
       const candidate = samples.slice(bestI, bestJ);
       const trimmedLen = computePathLength(candidate);
       if (trimmedLen >= 0.75 * totalLen && trimmedLen >= 1.85 * bboxDiag) {
@@ -940,6 +978,7 @@ function evaluateTriangle(loop: readonly Point[], verts: readonly Point[]): Cand
     rotation: number;
     rms: number;
     max: number;
+    axisAligned: boolean;
   } | null = null;
 
   for (let a = 0; a < 3; a++) {
@@ -947,12 +986,28 @@ function evaluateTriangle(loop: readonly Point[], verts: readonly Point[]): Cand
     const b1 = verts[(a + 1) % 3];
     const b2 = verts[(a + 2) % 3];
     const baseMid: Point = { x: (b1.x + b2.x) * 0.5, y: (b1.y + b2.y) * 0.5 };
-    const width = Math.max(8, dist(b1, b2));
-    const height = Math.max(8, dist(apex, baseMid));
-    // Direction from apex to baseMid corresponds to local +Y (rotation = 0 => pointing down)
-    const rawRot = Math.atan2(baseMid.y - apex.y, baseMid.x - apex.x) - Math.PI * 0.5;
+    const bdx = b2.x - b1.x;
+    const bdy = b2.y - b1.y;
+    const width = Math.max(8, Math.hypot(bdx, bdy));
+    const ux = bdx / Math.max(1e-6, width);
+    const uy = bdy / Math.max(1e-6, width);
+    // Perpendicular unit normal pointing from base toward apex
+    let nx = -uy;
+    let ny = ux;
+    const toApexX = apex.x - baseMid.x;
+    const toApexY = apex.y - baseMid.y;
+    if (toApexX * nx + toApexY * ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    const height = Math.max(8, toApexX * nx + toApexY * ny);
+    // Local +Y points from apex toward base (direction -n)
+    const rawRot = Math.atan2(-ny, -nx) - Math.PI * 0.5;
     const snappedRot = snapAngleToStep(rawRot, Math.PI * 0.5, 12 * DEG);
-    const center: Point = { x: (apex.x + baseMid.x) * 0.5, y: (apex.y + baseMid.y) * 0.5 };
+    const center: Point = {
+      x: baseMid.x + nx * height * 0.5,
+      y: baseMid.y + ny * height * 0.5,
+    };
 
     const idealLocal: Point[] = [
       { x: width * 0.5, y: 0 },
@@ -963,15 +1018,34 @@ function evaluateTriangle(loop: readonly Point[], verts: readonly Point[]): Cand
     const scaleRef = Math.max(1, (width + height) * 0.25);
     const errs = computePolygonFitErrors(loop, idealWorld, scaleRef);
 
-    // Slight preference for upright orientation (rotation === 0) on near-ties
-    const score = errs.rms + (Math.abs(snappedRot) < 1e-3 ? 0 : 0.008);
-    const bestScore = best ? best.rms + (Math.abs(best.rotation) < 1e-3 ? 0 : 0.008) : Infinity;
-    if (score < bestScore) {
-      best = { center, width, height, rotation: snappedRot, rms: errs.rms, max: errs.max };
+    if (errs.rms > 0.105 || errs.max > 0.24) continue;
+
+    // Always prefer valid axis-aligned bases (0, ±90°, ±180°) over slanted ones,
+    // and break ties among axis-aligned bases in favor of upright rotation 0.
+    const axisAligned = Math.abs(Math.sin(snappedRot * 2)) < 1e-3;
+    const candidate = {
+      center,
+      width,
+      height,
+      rotation: snappedRot,
+      rms: errs.rms,
+      max: errs.max,
+      axisAligned,
+    };
+    if (!best) {
+      best = candidate;
+    } else if (candidate.axisAligned && !best.axisAligned) {
+      best = candidate;
+    } else if (candidate.axisAligned === best.axisAligned) {
+      const score = candidate.rms + (Math.abs(candidate.rotation) < 1e-3 ? 0 : 0.004);
+      const bestScore = best.rms + (Math.abs(best.rotation) < 1e-3 ? 0 : 0.004);
+      if (score < bestScore) {
+        best = candidate;
+      }
     }
   }
 
-  if (!best || best.rms > 0.105 || best.max > 0.24) return null;
+  if (!best) return null;
 
   const chosen = best;
   return {
@@ -1191,10 +1265,7 @@ function evaluateRegularPolygon(
   }
   if (maxVertRatio > 0.28) return null;
 
-  // Rotate samples back around centroid to compute exact unrotated box size for polygon renderer
-  const unrot = loop.map((p) => rotatePointAround(p, center, -snappedRot));
-  const b = computePointsBounds(unrot);
-  const side = Math.max(radius * 2, b.width, b.height);
+  const side = radius * 2;
   const kind: RecognizedShapeKind = k === 5 ? 'pentagon' : 'hexagon';
 
   return {
@@ -1222,25 +1293,26 @@ export function recognizeShapeFromPoints(
 ): RecognizedShapeResult | null {
   if (!worldPoints || worldPoints.length < MIN_POINTS) return null;
 
-  const deduped = dedupePoints(worldPoints, 0.5);
+  const invZoom = 1 / clamp(style.zoom ?? 1, 0.2, 8);
+  const deduped = dedupePoints(worldPoints, 0.5 * invZoom);
   if (deduped.length < MIN_POINTS) return null;
 
   const rawLen = computePathLength(deduped);
-  if (rawLen < MIN_PATH_LENGTH) return null;
+  if (rawLen < MIN_PATH_LENGTH * invZoom) return null;
 
   const rawBounds = computePointsBounds(deduped);
   const bboxDiag = Math.hypot(rawBounds.width, rawBounds.height);
-  if (bboxDiag < MIN_BBOX_DIAG) return null;
+  if (bboxDiag < MIN_BBOX_DIAG * invZoom) return null;
 
-  const targetCount = Math.round(clamp(rawLen / Math.max(2, rawLen / 96), 32, 96));
+  const targetCount = Math.round(clamp(rawLen / Math.max(2 * invZoom, rawLen / 96), 32, 96));
   const samples = resamplePolyline(deduped, targetCount);
 
   // 1. Check closed loop first
-  const loop = extractClosedLoop(samples, bboxDiag);
+  const loop = extractClosedLoop(samples, bboxDiag, invZoom);
   if (loop) {
     const centroid = computeCentroid(loop);
     const ellipseFit = evaluateEllipseOrCircle(loop, centroid);
-    const polyVerts = simplifyClosedPolygon(loop, centroid, bboxDiag);
+    const polyVerts = simplifyClosedPolygon(loop, centroid, bboxDiag, invZoom);
 
     const candidates: CandidateFit[] = [ellipseFit];
     if (polyVerts.length === 3) {
@@ -1271,10 +1343,10 @@ export function recognizeShapeFromPoints(
   }
 
   // 2. Open stroke: straight line or single-stroke arrow
-  const arrow = tryRecognizeArrow(samples, style);
+  const arrow = tryRecognizeArrow(samples, style, invZoom);
   if (arrow) return arrow;
 
-  const line = tryRecognizeLine(samples, style);
+  const line = tryRecognizeLine(samples, style, invZoom);
   if (line) return line;
 
   return null;

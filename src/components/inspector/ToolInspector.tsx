@@ -108,8 +108,8 @@ export function ToolInspector() {
           onChange={(size) => updateEraserSettings({ size })}
         />
         <ToggleRow
-          label="Ink Strokes Only"
-          description="Keep shapes, nodes, and text untouched while erasing ink."
+          label="Ink & Drawn Figures Only"
+          description="Erase ink, lines, arrows, and hollow shapes while keeping filled shapes, nodes, images, and text untouched."
           checked={toolState.eraser.eraseInkOnly}
           onChange={(eraseInkOnly) => updateEraserSettings({ eraseInkOnly })}
         />

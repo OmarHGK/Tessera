@@ -8,8 +8,10 @@ import { CanvasToolbar } from '../../src/components/toolbar/CanvasToolbar';
 import {
   CanvasViewport,
   createInkObjectFromPoints,
+  hitTestEraserSegment,
   recognizeShapeFromInkObject,
   recognizeShapeFromPoints,
+  SpatialIndex,
   type CanvasController,
   type CanvasEngineSettings,
   type ShapeRecognitionStyle,
@@ -763,5 +765,225 @@ describe('CanvasViewport & UI Shape Detection Integration', () => {
       drawAndHoldBtn!.click();
     });
     expect(useSettingsStore.getState().settings.canvasDefaults.shapeDetectionMode).toBe('hold');
+  });
+
+  it('erases auto-detected and legacy hollow figures in stroke mode without erasing empty interiors or filled shapes', () => {
+    const doc = createEmptyBoardDocument({ title: 'Eraser Regression Test' });
+    const index = new SpatialIndex();
+
+    const circle = recognizeShapeFromPoints(sampleEllipse(200, 200, 80, 80), BASE_STYLE)!.object;
+    const rect = recognizeShapeFromPoints(
+      samplePolyline([
+        { x: 400, y: 120 },
+        { x: 600, y: 120 },
+        { x: 600, y: 260 },
+        { x: 400, y: 260 },
+        { x: 400, y: 120 },
+      ]),
+      BASE_STYLE,
+    )!.object;
+    const line = recognizeShapeFromPoints(
+      sampleSegment({ x: 100, y: 400 }, { x: 260, y: 400 }, 16),
+      BASE_STYLE,
+    )!.object;
+    const arrow = recognizeShapeFromPoints(
+      samplePolyline([
+        { x: 350, y: 400 },
+        { x: 490, y: 400 },
+        { x: 460, y: 380 },
+      ]),
+      BASE_STYLE,
+    )!.object;
+
+    // Legacy v0.1.6 hollow shape without metadata.drawnShape
+    const legacyTri = recognizeShapeFromPoints(
+      samplePolyline([
+        { x: 750, y: 120 },
+        { x: 840, y: 260 },
+        { x: 660, y: 260 },
+        { x: 750, y: 120 },
+      ]),
+      BASE_STYLE,
+    )!.object;
+    delete legacyTri.metadata;
+
+    // Filled non-drawn shape must stay protected in eraseInkOnly mode
+    const filledBox = {
+      id: 'filled-box',
+      type: 'shape' as const,
+      shapeKind: 'rectangle' as const,
+      x: 50,
+      y: 500,
+      width: 120,
+      height: 80,
+      rotation: 0,
+      zIndex: 5,
+      locked: false,
+      visible: true,
+      opacity: 1,
+      createdAt: doc.createdAt,
+      updatedAt: doc.updatedAt,
+      fill: '#FFFFFF',
+      stroke: '#334155',
+      strokeWidth: 2,
+      strokeStyle: 'solid' as const,
+      cornerRadius: 0,
+    };
+
+    for (const obj of [circle, rect, line, arrow, legacyTri, filledBox]) {
+      doc.objects[obj.id] = obj;
+      doc.objectOrder.push(obj.id);
+    }
+    index.rebuild(doc);
+
+    // Empty interior of hollow circle & rect must NOT erase
+    expect(hitTestEraserSegment(doc, index, { x: 195, y: 200 }, { x: 205, y: 200 }, 12, true)).toEqual([]);
+    expect(hitTestEraserSegment(doc, index, { x: 490, y: 190 }, { x: 510, y: 190 }, 12, true)).toEqual([]);
+
+    // Outline hits MUST erase all drawn figures (including legacy v0.1.6 without metadata) in eraseInkOnly mode
+    expect(hitTestEraserSegment(doc, index, { x: 270, y: 200 }, { x: 290, y: 200 }, 12, true)).toContain(circle.id);
+    expect(hitTestEraserSegment(doc, index, { x: 500, y: 115 }, { x: 500, y: 130 }, 12, true)).toContain(rect.id);
+    expect(hitTestEraserSegment(doc, index, { x: 180, y: 390 }, { x: 180, y: 410 }, 12, true)).toContain(line.id);
+    expect(hitTestEraserSegment(doc, index, { x: 420, y: 390 }, { x: 420, y: 410 }, 12, true)).toContain(arrow.id);
+    expect(hitTestEraserSegment(doc, index, { x: 750, y: 252 }, { x: 750, y: 268 }, 12, true)).toContain(legacyTri.id);
+
+    // Filled non-drawn box is protected in eraseInkOnly mode, erasable in object mode
+    expect(hitTestEraserSegment(doc, index, { x: 100, y: 530 }, { x: 120, y: 550 }, 12, true)).not.toContain('filled-box');
+    expect(hitTestEraserSegment(doc, index, { x: 100, y: 530 }, { x: 120, y: 550 }, 12, false)).toContain('filled-box');
+  });
+
+  it('preserves selection and exact z-order when converting multiple non-adjacent ink strokes', () => {
+    const doc = createEmptyBoardDocument({ title: 'Multi Convert Z-Order' });
+    const makeNote = (id: string, x: number) => ({
+      id,
+      type: 'text' as const,
+      x,
+      y: 50,
+      width: 80,
+      height: 40,
+      rotation: 0,
+      zIndex: 0,
+      locked: false,
+      visible: true,
+      opacity: 1,
+      createdAt: doc.createdAt,
+      updatedAt: doc.updatedAt,
+      content: id,
+      fontFamily: 'Inter',
+      fontSize: 14,
+      fontWeight: 400,
+      align: 'left' as const,
+      color: '#1C2430',
+      backgroundColor: null,
+      padding: 4,
+      autoHeight: true,
+    });
+    const makeCircleInk = (cx: number) =>
+      createInkObjectFromPoints(
+        sampleEllipse(cx, 300, 60, 60).map((p, idx) => ({
+          ...p,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          timestamp: idx * 8,
+        })),
+        DEFAULT_PEN_SETTINGS.ballpoint,
+        0,
+      );
+
+    const a = makeNote('A', 0);
+    const ink1 = makeCircleInk(200);
+    const b = makeNote('B', 400);
+    const ink2 = makeCircleInk(600);
+    const c = makeNote('C', 800);
+    for (const [idx, obj] of [a, ink1, b, ink2, c].entries()) {
+      obj.zIndex = idx;
+      doc.objects[obj.id] = obj;
+      doc.objectOrder.push(obj.id);
+    }
+
+    const controllerRef = React.createRef<CanvasController>();
+    renderViewport(doc, 'select', 'hold', controllerRef);
+    const ctrl = controllerRef.current!;
+
+    let convertedIds: string[] = [];
+    act(() => {
+      ctrl.selectObjects([ink1.id, ink2.id]);
+      const converted = ctrl.convertInkToShapes();
+      expect(converted).toHaveLength(2);
+      convertedIds = converted.map((o) => o.id);
+    });
+
+    const nextDoc = ctrl.getDocument();
+    expect(nextDoc.objectOrder).toEqual(['A', convertedIds[0], 'B', convertedIds[1], 'C']);
+    expect(ctrl.getSelectedIds()).toEqual(convertedIds);
+  });
+
+  it('handles thin wide rectangles, short-shaft two-barb arrows, asymmetric upright triangles, zoom scaling, and pointercancel after hold-snap', () => {
+    // 1. Wide thin rectangle (400 x 40)
+    const wideRect = samplePolyline([
+      { x: 100, y: 100 },
+      { x: 500, y: 100 },
+      { x: 500, y: 140 },
+      { x: 100, y: 140 },
+      { x: 100, y: 100 },
+    ]);
+    expect(recognizeShapeFromPoints(wideRect, BASE_STYLE)?.kind).toBe('rectangle');
+
+    // 2. Short-shaft two-barb arrow (shaft=90, barbs=30 each)
+    const shortArrow = samplePolyline(
+      [
+        { x: 100, y: 200 },
+        { x: 190, y: 200 },
+        { x: 164, y: 185 },
+        { x: 190, y: 200 },
+        { x: 164, y: 215 },
+      ],
+      10,
+    );
+    expect(recognizeShapeFromPoints(shortArrow, BASE_STYLE)?.kind).toBe('arrow');
+
+    // 3. Slightly asymmetric upright triangle snaps cleanly to rotation 0
+    const asymTri = samplePolyline([
+      { x: 180, y: 60 },
+      { x: 280, y: 200 },
+      { x: 120, y: 200 },
+      { x: 180, y: 60 },
+    ]);
+    const triRes = recognizeShapeFromPoints(asymTri, BASE_STYLE);
+    expect(triRes?.kind).toBe('triangle');
+    if (triRes?.object.type === 'shape') {
+      expect(Math.abs(triRes.object.rotation)).toBeLessThan(0.01);
+    }
+
+    // 4. Zoom-scaled detection (radius 10 world px at zoom=4 = 40 screen px -> recognized;
+    //    radius 25 world px at zoom=0.25 = 6.25 screen px -> rejected)
+    expect(
+      recognizeShapeFromPoints(sampleEllipse(100, 100, 10, 10), { ...BASE_STYLE, zoom: 4 })?.kind,
+    ).toBe('circle');
+    expect(
+      recognizeShapeFromPoints(sampleEllipse(100, 100, 25, 25), { ...BASE_STYLE, zoom: 0.25 }),
+    ).toBeNull();
+
+    // 5. Windows Ink pointercancel after hold-snap still commits the snapped shape
+    vi.useFakeTimers();
+    const doc = createEmptyBoardDocument({ title: 'Cancel After Snap Test' });
+    const controllerRef = React.createRef<CanvasController>();
+    const el = renderViewport(doc, 'ballpoint', 'hold', controllerRef);
+    const circlePts = sampleEllipse(500, 300, 65, 65);
+    act(() => {
+      drawStroke(el, circlePts, 7, true);
+      vi.advanceTimersByTime(500);
+      const last = circlePts[circlePts.length - 1];
+      el.dispatchEvent(
+        makePointer('pointercancel', { pointerId: 7, clientX: last.x, clientY: last.y }),
+      );
+    });
+    const objs = Object.values(controllerRef.current!.getDocument().objects);
+    expect(objs).toHaveLength(1);
+    expect(objs[0].type).toBe('shape');
+    if (objs[0].type === 'shape') {
+      expect(objs[0].shapeKind).toBe('circle');
+    }
   });
 });

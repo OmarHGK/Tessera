@@ -781,6 +781,7 @@ export const CanvasViewport = React.forwardRef<
         const shapeMode =
           settingsRef.current.canvasDefaults.shapeDetectionMode ?? 'hold';
         if (shapeMode === 'off' || !isInkTool(ts.activeTool)) return;
+        if (shapeMode === 'auto' && ts.activeTool === 'highlighter') return;
         const basePen = ts.pens[ts.activeTool];
         const result = recognizeShapeFromPoints(rt.liveStrokePoints, {
           color: basePen.color,
@@ -790,6 +791,7 @@ export const CanvasViewport = React.forwardRef<
           layerId: rt.doc.layers[0]?.id ?? 'layer-default',
           endArrowhead: ts.arrow.endArrowhead,
           clampBounds,
+          zoom: rt.camera.zoom,
         });
         if (result) {
           rt.detectedPreview = result;
@@ -1635,7 +1637,7 @@ export const CanvasViewport = React.forwardRef<
       convertInkToShapes(ids?: readonly string[]) {
         const rt = runtimeRef.current;
         if (!rt) return [];
-        const targetIds = ids ? [...ids] : [...rt.selectedIds];
+        const targetIds = Array.from(new Set(ids ? [...ids] : [...rt.selectedIds]));
         if (targetIds.length === 0) return [];
 
         const paper = getEffectivePaperLayout(rt.doc.background);
@@ -1675,7 +1677,8 @@ export const CanvasViewport = React.forwardRef<
         matched.sort((a, b) => a.originalIndex - b.originalIndex);
         const deleteIds = matched.map((m) => m.inkId);
         const newObjects = matched.map((m) => m.object);
-        const orderIndices = matched.map((m, i) => Math.max(0, m.originalIndex - i));
+        const orderIndices = matched.map((m) => m.originalIndex);
+        const prevSelectedIds = [...rt.selectedIds];
 
         const cmd = new BatchCommand(
           [
@@ -1687,7 +1690,7 @@ export const CanvasViewport = React.forwardRef<
         commitCommand(cmd);
 
         const convertedMap = new Map(matched.map((m) => [m.inkId, m.object.id]));
-        const nextSelection = rt.selectedIds.map(
+        const nextSelection = prevSelectedIds.map(
           (id) => convertedMap.get(id) ?? id,
         );
         setSelectionInternal(nextSelection, true);
@@ -2004,8 +2007,13 @@ export const CanvasViewport = React.forwardRef<
         rt.liveStrokePoints = [];
         clearHoldSnapState(rt);
         rt.draftObject = null;
+        const hadHiddenErase = rt.hiddenDuringErase.size > 0;
+        if (hadHiddenErase) {
+          rt.hiddenDuringErase.clear();
+        }
+        setDrawingActive(rt, false);
         rt.interaction = { kind: 'pinch', lastCenter: center, lastDist: dist };
-        scheduleRender({ overlay: true });
+        scheduleRender({ scene: hadHiddenErase, overlay: true });
         return;
       }
     }
@@ -2946,7 +2954,7 @@ export const CanvasViewport = React.forwardRef<
       rt.lastDrawTimestamp = performance.now();
       const shouldCommit = (!cancelled || (mode.isPen && pts.length >= 2)) && pts.length > 0;
       if (shouldCommit && isInkTool(ts.activeTool)) {
-        if (!cancelled && snappedPreview) {
+        if (snappedPreview) {
           commitCommand(
             new AddObjectsCommand(
               [snappedPreview.object],
@@ -2975,6 +2983,7 @@ export const CanvasViewport = React.forwardRef<
             layerId: rt.doc.layers[0]?.id ?? 'layer-default',
             endArrowhead: ts.arrow.endArrowhead,
             clampBounds: mode.clampBounds,
+            zoom: rt.camera.zoom,
           });
           if (detected) {
             commitCommand(

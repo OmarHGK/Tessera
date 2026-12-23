@@ -636,7 +636,7 @@ export function CanvasToolbar({
                 />
               </div>
               <label className="mt-2.5 flex cursor-pointer items-center justify-between text-[11.5px] text-[var(--text-secondary)]">
-                <span>Erase ink strokes only</span>
+                <span>Erase ink &amp; drawn figures only</span>
                 <input
                   type="checkbox"
                   checked={toolState.eraser.eraseInkOnly}

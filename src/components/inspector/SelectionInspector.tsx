@@ -445,16 +445,6 @@ export function SelectionInspector() {
           <div className="font-mono-tech text-[10.5px] text-[var(--text-tertiary)]">
             {primary.points.length} raw stylus samples preserved
           </div>
-          {anyUnlockedInk && (
-            <button
-              type="button"
-              onClick={handleConvertToShape}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
-            >
-              <Shapes size={13} />
-              <span>Convert to Shape</span>
-            </button>
-          )}
         </div>
       )}
 
@@ -1025,6 +1015,18 @@ export function SelectionInspector() {
               patchSelected({ borderRadius } as Partial<CanvasObject>)
             }
           />
+        </div>
+      )}
+      {anyUnlockedInk && (
+        <div className="border-t border-[var(--border-subtle)] pt-3">
+          <button
+            type="button"
+            onClick={handleConvertToShape}
+            className="flex w-full items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
+          >
+            <Shapes size={13} />
+            <span>Convert to Shape</span>
+          </button>
         </div>
       )}
     </div>

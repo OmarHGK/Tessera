@@ -32,7 +32,6 @@ import {
   polygonIntersectsBounds,
   polylineIntersectsPolygon,
   polylineIntersectsSegment,
-  segmentsIntersect,
   worldToLocalPoint,
 } from './geometry';
 import type { SpatialIndex } from './spatialIndex';
@@ -399,6 +398,14 @@ export function hitTestMarquee(
         { x: marqueeBounds.x, y: marqueeBounds.y + marqueeBounds.height },
       ];
       hit = polylineIntersectsPolygon(pts, poly);
+    } else if (obj.type === 'line' || obj.type === 'arrow') {
+      const poly: Point[] = [
+        { x: marqueeBounds.x, y: marqueeBounds.y },
+        { x: marqueeBounds.x + marqueeBounds.width, y: marqueeBounds.y },
+        { x: marqueeBounds.x + marqueeBounds.width, y: marqueeBounds.y + marqueeBounds.height },
+        { x: marqueeBounds.x, y: marqueeBounds.y + marqueeBounds.height },
+      ];
+      hit = polylineIntersectsPolygon(sampleLinePointsWorld(obj), poly);
     } else if (obj.type === 'connector') {
       const route = computeConnectorRoute(obj, doc.objects);
       const poly: Point[] = [
@@ -478,9 +485,71 @@ export function hitTestLasso(
   return [...selected];
 }
 
+function buildShapeOutlineLocal(obj: ShapeObject): Point[] {
+  const w = obj.width;
+  const h = obj.height;
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+
+  switch (obj.shapeKind) {
+    case 'circle': {
+      const r = Math.min(w, h) * 0.5;
+      const pts: Point[] = [];
+      const segments = 36;
+      for (let i = 0; i <= segments; i++) {
+        const a = (i / segments) * Math.PI * 2;
+        pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+      }
+      return pts;
+    }
+
+    case 'ellipse': {
+      const rx = w * 0.5;
+      const ry = h * 0.5;
+      const pts: Point[] = [];
+      const segments = 36;
+      for (let i = 0; i <= segments; i++) {
+        const a = (i / segments) * Math.PI * 2;
+        pts.push({ x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry });
+      }
+      return pts;
+    }
+
+    case 'diamond': {
+      const top: Point = { x: cx, y: 0 };
+      return [top, { x: w, y: cy }, { x: cx, y: h }, { x: 0, y: cy }, top];
+    }
+
+    case 'triangle': {
+      const top: Point = { x: cx, y: 0 };
+      return [top, { x: w, y: h }, { x: 0, y: h }, top];
+    }
+
+    case 'polygon': {
+      const sides = Math.max(3, Math.min(24, Math.floor(obj.polygonSides ?? 6)));
+      const pts: Point[] = [];
+      for (let i = 0; i < sides; i++) {
+        const angle = -Math.PI * 0.5 + (i / sides) * Math.PI * 2;
+        pts.push({ x: cx + Math.cos(angle) * cx, y: cy + Math.sin(angle) * cy });
+      }
+      pts.push(pts[0]);
+      return pts;
+    }
+
+    case 'rectangle':
+    case 'rounded-rectangle':
+    default: {
+      const tl: Point = { x: 0, y: 0 };
+      return [tl, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }, tl];
+    }
+  }
+}
+
 /**
  * Finds all erasable object IDs intersected by an eraser swipe segment `[from, to]`
- * with world-space hit radius `radius`. Respects `eraseInkOnly` and skips locked objects.
+ * with world-space hit radius `radius`. Respects `eraseInkOnly` (erasing freehand
+ * ink plus drawn figures, lines, and arrows while protecting filled shapes, text,
+ * images, nodes, and containers) and skips locked objects.
  */
 export function hitTestEraserSegment(
   doc: BoardDocument,
@@ -500,7 +569,13 @@ export function hitTestEraserSegment(
     if (!isObjectInteractive(obj, doc, { includeLocked: false, includeHidden: false })) {
       continue;
     }
-    if (eraseInkOnly && obj.type !== 'ink') continue;
+    const isInkOrDrawnFigure =
+      obj.type === 'ink' ||
+      obj.metadata?.drawnShape === true ||
+      obj.type === 'line' ||
+      obj.type === 'arrow' ||
+      (obj.type === 'shape' && !isVisibleFill(obj.fill) && !obj.label?.text);
+    if (eraseInkOnly && !isInkOrDrawnFigure) continue;
 
     if (obj.type === 'ink') {
       const pts = inkPointsWorld(obj);
@@ -518,6 +593,22 @@ export function hitTestEraserSegment(
       if (polylineIntersectsSegment(route.points, from, to, radius + obj.strokeWidth * 0.5)) {
         hits.push(id);
       }
+    } else if (obj.type === 'shape') {
+      const localFrom = worldToLocalPoint(from, obj);
+      const localTo = worldToLocalPoint(to, obj);
+      const strokeRadius = radius + obj.strokeWidth * 0.5;
+      const hasFill = isVisibleFill(obj.fill) || Boolean(obj.label?.text);
+      if (
+        hasFill &&
+        (hitTestShapeLocal(obj, localFrom, strokeRadius) ||
+          hitTestShapeLocal(obj, localTo, strokeRadius))
+      ) {
+        hits.push(id);
+      } else if (
+        polylineIntersectsSegment(buildShapeOutlineLocal(obj), localFrom, localTo, strokeRadius)
+      ) {
+        hits.push(id);
+      }
     } else {
       const corners = getRotatedRectCorners(
         { x: obj.x, y: obj.y, width: obj.width, height: obj.height },
@@ -529,15 +620,11 @@ export function hitTestEraserSegment(
       const inside =
         pointInBounds(localFrom, localRect, radius) ||
         pointInBounds(localTo, localRect, radius);
-      if (inside) {
+      if (
+        inside ||
+        polylineIntersectsSegment([...corners, corners[0]], from, to, radius)
+      ) {
         hits.push(id);
-      } else {
-        for (let i = 0; i < 4; i++) {
-          if (segmentsIntersect(from, to, corners[i], corners[(i + 1) % 4])) {
-            hits.push(id);
-            break;
-          }
-        }
       }
     }
   }
