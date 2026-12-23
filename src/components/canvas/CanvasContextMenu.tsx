@@ -11,6 +11,7 @@ import {
   Maximize,
   RotateCcw,
   Scan,
+  Shapes,
   Trash2,
   Ungroup,
   Unlock,
@@ -38,6 +39,22 @@ export function CanvasContextMenu({ event, onClose }: CanvasContextMenuProps) {
     .filter(Boolean);
   const anyLocked = selectedObjects.some((o) => o.locked);
   const anyGroup = selectedObjects.some((o) => o.type === 'group');
+  const anyUnlockedInk = selectedObjects.some(
+    (o) => o.type === 'ink' && !o.locked,
+  );
+
+  const handleConvertToShape = () => {
+    const converted = controller?.convertInkToShapes() ?? [];
+    if (converted.length === 0) {
+      useWorkspaceStore.getState().addToast({
+        kind: 'info',
+        title: 'No geometric shapes detected',
+        description:
+          'Try selecting a clearer line, arrow, circle, rectangle, triangle, or polygon stroke.',
+        durationMs: 3000,
+      });
+    }
+  };
 
   const items: ContextMenuItem[] = hasSelection
     ? [
@@ -82,6 +99,16 @@ export function CanvasContextMenu({ event, onClose }: CanvasContextMenuProps) {
                 icon: <Ungroup size={13} />,
                 shortcut: 'Ctrl+Shift+G',
                 onSelect: () => controller?.ungroupSelected(),
+              },
+            ]
+          : []),
+        ...(anyUnlockedInk
+          ? [
+              {
+                id: 'convert-to-shape',
+                label: 'Convert to Shape',
+                icon: <Shapes size={13} />,
+                onSelect: handleConvertToShape,
               },
             ]
           : []),

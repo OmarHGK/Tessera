@@ -223,6 +223,10 @@ export function createBrowserTesseraAPI(
               parsed.settings = {
                 ...DEFAULT_APP_SETTINGS,
                 ...parsed.settings,
+                canvasDefaults: {
+                  ...DEFAULT_APP_SETTINGS.canvasDefaults,
+                  ...(parsed.settings.canvasDefaults ?? {}),
+                },
                 defaultBackground: stripPaperLayoutFromBackground(
                   normBoard ?? DEFAULT_BOARD_BACKGROUND,
                 ),

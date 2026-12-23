@@ -1,7 +1,7 @@
 {
   "name": "tessera",
   "productName": "Tessera",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Think without boundaries — local-first infinite-canvas visual workspace for Windows.",
   "private": true,
   "type": "module",

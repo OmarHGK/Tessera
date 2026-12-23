@@ -68,6 +68,8 @@ export type ShortcutAction =
 
 export type ShortcutMap = Record<ShortcutAction, string>;
 
+export type ShapeDetectionMode = 'off' | 'hold' | 'auto';
+
 export interface CanvasDefaultSettings {
   snapToGrid: boolean;
   snapToObjects: boolean;
@@ -77,6 +79,8 @@ export interface CanvasDefaultSettings {
   palmRejection: boolean;
   /** When enabled, active stylus draws while single-finger touch pans/pinch-zooms. */
   stylusOnlyDrawing: boolean;
+  /** Controls automatic geometric shape detection from freehand ink strokes. */
+  shapeDetectionMode: ShapeDetectionMode;
   renderQuality: 'balanced' | 'high';
   hardwareAcceleration: boolean;
 }
@@ -198,6 +202,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     showCoordinates: false,
     palmRejection: true,
     stylusOnlyDrawing: false,
+    shapeDetectionMode: 'hold',
     renderQuality: 'high',
     hardwareAcceleration: true,
   },

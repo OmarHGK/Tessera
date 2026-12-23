@@ -12,6 +12,7 @@ import {
   Copy,
   Group,
   Lock,
+  Shapes,
   Trash2,
   Ungroup,
   Unlock,
@@ -74,6 +75,20 @@ export function SelectionInspector() {
   const isSingle = objects.length === 1;
   const anyLocked = objects.some((o) => o.locked);
   const anyGroup = objects.some((o) => o.type === 'group');
+  const anyUnlockedInk = objects.some((o) => o.type === 'ink' && !o.locked);
+
+  const handleConvertToShape = () => {
+    const converted = getCanvasController()?.convertInkToShapes() ?? [];
+    if (converted.length === 0) {
+      useWorkspaceStore.getState().addToast({
+        kind: 'info',
+        title: 'No geometric shapes detected',
+        description:
+          'Try selecting a clearer line, arrow, circle, rectangle, triangle, or polygon stroke.',
+        durationMs: 3000,
+      });
+    }
+  };
 
   const patchSelected = (
     patch: Partial<CanvasObject> | ((obj: CanvasObject) => Partial<CanvasObject>),
@@ -430,6 +445,16 @@ export function SelectionInspector() {
           <div className="font-mono-tech text-[10.5px] text-[var(--text-tertiary)]">
             {primary.points.length} raw stylus samples preserved
           </div>
+          {anyUnlockedInk && (
+            <button
+              type="button"
+              onClick={handleConvertToShape}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
+            >
+              <Shapes size={13} />
+              <span>Convert to Shape</span>
+            </button>
+          )}
         </div>
       )}
 

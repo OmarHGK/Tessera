@@ -104,6 +104,15 @@ export {
   buildStrokeOutlinePolygon,
   createInkObjectFromPoints,
 } from './strokes/outlineBuilder';
+export type {
+  RecognizedShapeKind,
+  RecognizedShapeResult,
+  ShapeRecognitionStyle,
+} from './strokes/shapeRecognizer';
+export {
+  recognizeShapeFromInkObject,
+  recognizeShapeFromPoints,
+} from './strokes/shapeRecognizer';
 export type { InkRenderOptions } from './strokes/strokeRenderer';
 export {
   getCachedStrokeOutline,

@@ -64,9 +64,11 @@ import {
 } from './geometry';
 import {
   AddObjectsCommand,
+  BatchCommand,
   captureTransformSnapshot,
   createDeleteWithConnectorsCommand,
   createTransformWithConnectorsCommand,
+  DeleteObjectsCommand,
   GroupCommand,
   ReorderObjectsCommand,
   UngroupCommand,
@@ -99,6 +101,11 @@ import { AssetImageCache } from './renderers/assetCache';
 import { renderBoardToCanvas, renderObjectToCanvas } from './renderers/objectRenderer';
 import { SpatialIndex } from './spatialIndex';
 import { createInkObjectFromPoints } from './strokes/outlineBuilder';
+import {
+  recognizeShapeFromInkObject,
+  recognizeShapeFromPoints,
+  type RecognizedShapeResult,
+} from './strokes/shapeRecognizer';
 import { isDarkColor } from './strokes/strokeRenderer';
 import type {
   AnchorPortPosition,
@@ -114,6 +121,9 @@ import type {
 // ---------------------------------------------------------------------------
 
 const PALM_REJECTION_WINDOW_MS = 850;
+const HOLD_SNAP_DELAY_MS = 450;
+const HOLD_MOVE_RESET_PX = 8;
+const HOLD_CANCEL_DRAG_PX = 14;
 
 type InteractionMode =
   | { kind: 'idle' }
@@ -214,6 +224,9 @@ interface EngineRuntime {
   portHighlightObjectId: string | null;
   snappedPort: { objectId: string; port: AnchorPortPosition } | null;
   liveStrokePoints: InkPoint[];
+  holdSnapTimer: ReturnType<typeof setTimeout> | null;
+  holdSnapAnchor: Point | null;
+  detectedPreview: RecognizedShapeResult | null;
   draftObject: CanvasObject | null;
   marqueeBounds: Bounds | null;
   lassoPoints: Point[];
@@ -492,6 +505,9 @@ export const CanvasViewport = React.forwardRef<
       portHighlightObjectId: null,
       snappedPort: null,
       liveStrokePoints: [],
+      holdSnapTimer: null,
+      holdSnapAnchor: null,
+      detectedPreview: null,
       draftObject: null,
       marqueeBounds: null,
       lassoPoints: [],
@@ -681,6 +697,12 @@ export const CanvasViewport = React.forwardRef<
           hoverObjectId: rt.hoverObjectId,
           liveStrokePoints: rt.liveStrokePoints,
           liveStrokePen: activePen,
+          detectedShapePreview: rt.detectedPreview
+            ? {
+                object: rt.detectedPreview.object,
+                label: rt.detectedPreview.label,
+              }
+            : null,
           draftObject: rt.draftObject,
           marqueeBounds: rt.marqueeBounds,
           lassoPoints: rt.lassoPoints,
@@ -735,6 +757,48 @@ export const CanvasViewport = React.forwardRef<
   // -------------------------------------------------------------------------
   // State Emission Helpers (Throttled for Camera/Cursor, Immediate for Commits)
   // -------------------------------------------------------------------------
+
+  const clearHoldSnapState = React.useCallback((rt: EngineRuntime) => {
+    if (rt.holdSnapTimer !== null) {
+      clearTimeout(rt.holdSnapTimer);
+      rt.holdSnapTimer = null;
+    }
+    rt.holdSnapAnchor = null;
+    rt.detectedPreview = null;
+  }, []);
+
+  const scheduleHoldSnapCheck = React.useCallback(
+    (rt: EngineRuntime, anchorScreen: Point, clampBounds?: Bounds) => {
+      if (rt.holdSnapTimer !== null) {
+        clearTimeout(rt.holdSnapTimer);
+        rt.holdSnapTimer = null;
+      }
+      rt.holdSnapAnchor = { ...anchorScreen };
+      rt.holdSnapTimer = setTimeout(() => {
+        rt.holdSnapTimer = null;
+        if (rt.interaction.kind !== 'draw') return;
+        const ts = toolStateRef.current;
+        const shapeMode =
+          settingsRef.current.canvasDefaults.shapeDetectionMode ?? 'hold';
+        if (shapeMode === 'off' || !isInkTool(ts.activeTool)) return;
+        const basePen = ts.pens[ts.activeTool];
+        const result = recognizeShapeFromPoints(rt.liveStrokePoints, {
+          color: basePen.color,
+          strokeWidth: basePen.size,
+          opacity: basePen.opacity,
+          zIndex: rt.doc.objectOrder.length,
+          layerId: rt.doc.layers[0]?.id ?? 'layer-default',
+          endArrowhead: ts.arrow.endArrowhead,
+          clampBounds,
+        });
+        if (result) {
+          rt.detectedPreview = result;
+          scheduleRender({ overlay: true });
+        }
+      }, HOLD_SNAP_DELAY_MS);
+    },
+    [scheduleRender],
+  );
 
   const emitHistory = React.useCallback(() => {
     const rt = runtimeRef.current;
@@ -967,6 +1031,7 @@ export const CanvasViewport = React.forwardRef<
       rt.selectedIds = [];
       rt.interaction = { kind: 'idle' };
       setDrawingActive(rt, false);
+      clearHoldSnapState(rt);
       rt.liveStrokePoints = [];
       rt.draftObject = null;
       rt.marqueeBounds = null;
@@ -1158,9 +1223,10 @@ export const CanvasViewport = React.forwardRef<
         cancelAnimationFrame(rt.rafId);
         rt.rafId = null;
       }
+      clearHoldSnapState(rt);
       setDrawingActive(rt, false);
     };
-  }, [applyPaperFillCamera, scheduleRender, setCameraInternal, setDrawingActive, syncCursor]);
+  }, [applyPaperFillCamera, clearHoldSnapState, scheduleRender, setCameraInternal, setDrawingActive, syncCursor]);
 
   // -------------------------------------------------------------------------
   // Imperative CanvasController API
@@ -1566,6 +1632,68 @@ export const CanvasViewport = React.forwardRef<
         }
       },
 
+      convertInkToShapes(ids?: readonly string[]) {
+        const rt = runtimeRef.current;
+        if (!rt) return [];
+        const targetIds = ids ? [...ids] : [...rt.selectedIds];
+        if (targetIds.length === 0) return [];
+
+        const paper = getEffectivePaperLayout(rt.doc.background);
+        const endArrowhead = toolStateRef.current.arrow.endArrowhead;
+        const matched: Array<{
+          inkId: string;
+          originalIndex: number;
+          object: CanvasObject;
+        }> = [];
+
+        for (const id of targetIds) {
+          const obj = rt.doc.objects[id];
+          if (!obj || obj.type !== 'ink' || obj.locked) continue;
+          let clampBounds: Bounds | undefined;
+          if (paper) {
+            const center = {
+              x: obj.x + obj.width * 0.5,
+              y: obj.y + obj.height * 0.5,
+            };
+            clampBounds = findPaperPageAtPoint(paper, center, 4)?.sheet;
+          }
+          const result = recognizeShapeFromInkObject(obj, {
+            endArrowhead,
+            clampBounds,
+          });
+          if (!result) continue;
+          const idx = rt.doc.objectOrder.indexOf(id);
+          matched.push({
+            inkId: id,
+            originalIndex: idx >= 0 ? idx : rt.doc.objectOrder.length,
+            object: result.object,
+          });
+        }
+
+        if (matched.length === 0) return [];
+
+        matched.sort((a, b) => a.originalIndex - b.originalIndex);
+        const deleteIds = matched.map((m) => m.inkId);
+        const newObjects = matched.map((m) => m.object);
+        const orderIndices = matched.map((m, i) => Math.max(0, m.originalIndex - i));
+
+        const cmd = new BatchCommand(
+          [
+            DeleteObjectsCommand.fromIds(rt.doc, deleteIds, 'Remove Original Ink'),
+            new AddObjectsCommand(newObjects, 'Add Detected Shapes', orderIndices),
+          ],
+          'Convert to Shape',
+        );
+        commitCommand(cmd);
+
+        const convertedMap = new Map(matched.map((m) => [m.inkId, m.object.id]));
+        const nextSelection = rt.selectedIds.map(
+          (id) => convertedMap.get(id) ?? id,
+        );
+        setSelectionInternal(nextSelection, true);
+        return newObjects;
+      },
+
       bringToFront(ids) {
         reorder('bringToFront', ids);
       },
@@ -1874,6 +2002,7 @@ export const CanvasViewport = React.forwardRef<
         };
         const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
         rt.liveStrokePoints = [];
+        clearHoldSnapState(rt);
         rt.draftObject = null;
         rt.interaction = { kind: 'pinch', lastCenter: center, lastDist: dist };
         scheduleRender({ overlay: true });
@@ -1925,6 +2054,7 @@ export const CanvasViewport = React.forwardRef<
         drawPt = clampPointToBounds(worldPt, page.sheet);
       }
       const pressure = e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.1) : 0.5;
+      clearHoldSnapState(rt);
       rt.liveStrokePoints = [
         {
           x: drawPt.x,
@@ -2335,7 +2465,21 @@ export const CanvasViewport = React.forwardRef<
 
       const rect = containerRef.current?.getBoundingClientRect();
       const minStepDist = 0.7 / Math.max(0.5, rt.camera.zoom);
+      const shapeMode = settings.canvasDefaults.shapeDetectionMode ?? 'hold';
 
+      // If hold-snap preview is currently locked, ignore tiny jitter; cancel if dragged further
+      if (shapeMode !== 'off' && rt.detectedPreview && rt.holdSnapAnchor) {
+        const dragDist = Math.hypot(
+          screenPt.x - rt.holdSnapAnchor.x,
+          screenPt.y - rt.holdSnapAnchor.y,
+        );
+        if (dragDist <= HOLD_CANCEL_DRAG_PX) {
+          return;
+        }
+        rt.detectedPreview = null;
+      }
+
+      let addedPoints = false;
       for (const ev of events) {
         const sp = rect
           ? { x: ev.clientX - rect.left, y: ev.clientY - rect.top }
@@ -2360,7 +2504,22 @@ export const CanvasViewport = React.forwardRef<
           tiltY: ev.tiltY ?? 0,
           timestamp: ev.timeStamp || moveTs,
         });
+        addedPoints = true;
       }
+
+      if (shapeMode !== 'off' && isInkTool(ts.activeTool)) {
+        if (
+          !rt.holdSnapAnchor ||
+          Math.hypot(
+            screenPt.x - rt.holdSnapAnchor.x,
+            screenPt.y - rt.holdSnapAnchor.y,
+          ) > HOLD_MOVE_RESET_PX ||
+          (addedPoints && rt.holdSnapTimer === null)
+        ) {
+          scheduleHoldSnapCheck(rt, screenPt, mode.clampBounds);
+        }
+      }
+
       scheduleRender({ overlay: true });
       return;
     }
@@ -2781,10 +2940,56 @@ export const CanvasViewport = React.forwardRef<
 
     if (mode.kind === 'draw') {
       const pts = rt.liveStrokePoints;
+      const snappedPreview = rt.detectedPreview;
+      clearHoldSnapState(rt);
       rt.liveStrokePoints = [];
       rt.lastDrawTimestamp = performance.now();
       const shouldCommit = (!cancelled || (mode.isPen && pts.length >= 2)) && pts.length > 0;
       if (shouldCommit && isInkTool(ts.activeTool)) {
+        if (!cancelled && snappedPreview) {
+          commitCommand(
+            new AddObjectsCommand(
+              [snappedPreview.object],
+              `Auto-Detect ${snappedPreview.label}`,
+            ),
+            {
+              incrementalAppend: [snappedPreview.object],
+            },
+          );
+          return;
+        }
+
+        const shapeMode =
+          settingsRef.current.canvasDefaults.shapeDetectionMode ?? 'hold';
+        if (
+          !cancelled &&
+          shapeMode === 'auto' &&
+          ts.activeTool !== 'highlighter'
+        ) {
+          const basePen = ts.pens[ts.activeTool];
+          const detected = recognizeShapeFromPoints(pts, {
+            color: basePen.color,
+            strokeWidth: basePen.size,
+            opacity: basePen.opacity,
+            zIndex: rt.doc.objectOrder.length,
+            layerId: rt.doc.layers[0]?.id ?? 'layer-default',
+            endArrowhead: ts.arrow.endArrowhead,
+            clampBounds: mode.clampBounds,
+          });
+          if (detected) {
+            commitCommand(
+              new AddObjectsCommand(
+                [detected.object],
+                `Auto-Detect ${detected.label}`,
+              ),
+              {
+                incrementalAppend: [detected.object],
+              },
+            );
+            return;
+          }
+        }
+
         const basePen = ts.pens[ts.activeTool];
         const effectivePen = {
           ...basePen,

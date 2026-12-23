@@ -32,7 +32,7 @@ import {
   type ResizeHandleDirection,
 } from './hitTest';
 import { renderObjectToCanvas } from './renderers/objectRenderer';
-import { renderLiveStrokeToCanvas } from './strokes/strokeRenderer';
+import { isDarkColor, renderLiveStrokeToCanvas } from './strokes/strokeRenderer';
 import type {
   AnchorPortPosition,
   AssetImageResolver,
@@ -49,6 +49,7 @@ export interface OverlayRenderState {
   hoverObjectId: string | null;
   liveStrokePoints: readonly InkPoint[];
   liveStrokePen: PenToolSettings | null;
+  detectedShapePreview?: { object: CanvasObject; label: string } | null;
   draftObject: CanvasObject | null;
   marqueeBounds: Bounds | null;
   lassoPoints: readonly Point[];
@@ -221,16 +222,76 @@ export function renderInteractiveOverlay(
 
   ctx.clearRect(0, 0, viewport.width, viewport.height);
 
-  // 1. Live in-progress pen stroke
+  // 1. Live in-progress pen stroke (dimmed subtly when snapped shape preview is active)
   if (state.liveStrokePoints.length > 0 && state.liveStrokePen) {
-    renderLiveStrokeToCanvas(
-      ctx,
-      state.liveStrokePoints,
-      state.liveStrokePen,
+    if (state.detectedShapePreview) {
+      ctx.save();
+      ctx.globalAlpha = 0.16;
+      renderLiveStrokeToCanvas(
+        ctx,
+        state.liveStrokePoints,
+        state.liveStrokePen,
+        camera,
+        viewport,
+        doc.background.backgroundColor,
+      );
+      ctx.restore();
+    } else {
+      renderLiveStrokeToCanvas(
+        ctx,
+        state.liveStrokePoints,
+        state.liveStrokePen,
+        camera,
+        viewport,
+        doc.background.backgroundColor,
+      );
+    }
+  }
+
+  // 1b. Snapped shape detection preview & label badge
+  if (state.detectedShapePreview) {
+    const { object: previewObj, label } = state.detectedShapePreview;
+    ctx.save();
+    ctx.translate(viewport.width * 0.5, viewport.height * 0.5);
+    ctx.scale(camera.zoom, camera.zoom);
+    ctx.translate(-camera.x, -camera.y);
+    renderObjectToCanvas(ctx, previewObj, {
+      objects: doc.objects,
+      backgroundColor: doc.background.backgroundColor,
+      resolveImage: state.resolveImage,
+      quality: 'high',
+    });
+    ctx.restore();
+
+    // Screen-space pill badge slightly above the detected object's top-center
+    const aabb = getObjectWorldAABB(previewObj, doc.objects);
+    const anchorS = worldToScreen(
+      { x: aabb.x + aabb.width * 0.5, y: aabb.y },
       camera,
       viewport,
-      doc.background.backgroundColor,
     );
+    const darkSurface = isDarkColor(doc.background.backgroundColor);
+    ctx.save();
+    ctx.font = '500 11px Inter, sans-serif';
+    const textW = ctx.measureText(label).width;
+    const pillW = textW + 16;
+    const pillH = 22;
+    const pillX = Math.max(8, Math.min(viewport.width - pillW - 8, anchorS.x - pillW * 0.5));
+    const pillY = Math.max(8, Math.min(viewport.height - pillH - 8, anchorS.y - pillH - 10));
+
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 11);
+    ctx.fillStyle = darkSurface ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = darkSurface ? 'rgba(96, 165, 250, 0.65)' : 'rgba(37, 99, 235, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = darkSurface ? '#93C5FD' : '#2563EB';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+    ctx.restore();
   }
 
   // 2. Draft creation object preview

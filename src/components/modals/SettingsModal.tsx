@@ -28,7 +28,11 @@ import {
   type PaperSizePreset,
 } from '../../types/document';
 import type { ExportFormat, PdfOrientation, PdfPaperSize } from '../../types/export';
-import type { AppTheme, ShortcutAction } from '../../types/settings';
+import type {
+  AppTheme,
+  ShapeDetectionMode,
+  ShortcutAction,
+} from '../../types/settings';
 import {
   createPaperLayout,
   detectPaperMarginPreset,
@@ -759,6 +763,33 @@ export function SettingsModal() {
                       })
                     }
                   />
+
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                      Auto-Detect Shapes
+                    </div>
+                    <SegmentedControl
+                      size="sm"
+                      value={settings.canvasDefaults.shapeDetectionMode ?? 'hold'}
+                      options={[
+                        { value: 'off', label: 'Off' },
+                        { value: 'hold', label: 'Draw & Hold' },
+                        { value: 'auto', label: 'Auto' },
+                      ]}
+                      onChange={(shapeDetectionMode: ShapeDetectionMode) =>
+                        void updateSettings({
+                          canvasDefaults: { shapeDetectionMode },
+                        })
+                      }
+                    />
+                    <p className="text-[11px] text-[var(--text-tertiary)]">
+                      {(settings.canvasDefaults.shapeDetectionMode ?? 'hold') === 'auto'
+                        ? 'Instantly converts recognized freehand shapes, lines, and arrows on release (skips highlighter).'
+                        : (settings.canvasDefaults.shapeDetectionMode ?? 'hold') === 'hold'
+                          ? 'Pause briefly at the end of a stroke to preview and snap into a clean geometric shape.'
+                          : 'Disables automatic shape recognition during drawing.'}
+                    </p>
+                  </div>
                 </div>
 
                 <div className="border-t border-[var(--border-subtle)] pt-4">

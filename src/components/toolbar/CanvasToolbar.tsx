@@ -188,6 +188,10 @@ export function CanvasToolbar({
   const addPenPinnedColor = useSettingsStore((s) => s.addPenPinnedColor);
   const removePenPinnedColor = useSettingsStore((s) => s.removePenPinnedColor);
   const resetPenPinnedColors = useSettingsStore((s) => s.resetPenPinnedColors);
+  const shapeDetectionMode = useSettingsStore(
+    (s) => s.settings.canvasDefaults.shapeDetectionMode ?? 'hold',
+  );
+  const updateSettings = useSettingsStore((s) => s.updateSettings);
 
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [editingSlotIndex, setEditingSlotIndex] = useState(0);
@@ -478,6 +482,35 @@ export function CanvasToolbar({
                 {activePen.size.toFixed(1)}px
               </span>
             </label>
+            <span className="h-3.5 w-px bg-[var(--border-subtle)]" />
+            <button
+              type="button"
+              aria-label="Auto-detect shapes"
+              aria-pressed={shapeDetectionMode === 'auto'}
+              title={
+                shapeDetectionMode === 'auto'
+                  ? 'Auto-detect shapes: On (click to switch to Draw & Hold)'
+                  : shapeDetectionMode === 'hold'
+                    ? 'Auto-detect shapes: Draw & Hold (click to switch to Auto)'
+                    : 'Auto-detect shapes: Off (click to switch to Auto)'
+              }
+              onClick={() => {
+                void updateSettings({
+                  canvasDefaults: {
+                    shapeDetectionMode:
+                      shapeDetectionMode === 'auto' ? 'hold' : 'auto',
+                  },
+                });
+              }}
+              className={`inline-flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-[10.5px] font-medium transition-colors ${
+                shapeDetectionMode === 'auto'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)] ring-1 ring-[var(--accent-border)]'
+                  : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Shapes size={12.5} />
+              <span>Auto</span>
+            </button>
           </div>
         </div>
       ) : activeTool === 'connector' ? (

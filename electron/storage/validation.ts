@@ -328,6 +328,7 @@ export interface SettingsValidationResult {
 }
 
 const VALID_APP_THEMES = new Set(['light', 'dark', 'system']);
+const VALID_SHAPE_DETECTION_MODES = new Set(['off', 'hold', 'auto']);
 const VALID_INK_TOOL_SET = new Set<string>(INK_TOOLS);
 
 /**
@@ -407,6 +408,17 @@ export function validateAppSettings(value: unknown): SettingsValidationResult {
     const pinnedResult = validatePenPinnedColors(value.penPinnedColors);
     if (!pinnedResult.valid) {
       errors.push(...pinnedResult.errors);
+    }
+  }
+
+  if (isPlainObject(value.canvasDefaults) && value.canvasDefaults.shapeDetectionMode !== undefined) {
+    if (
+      typeof value.canvasDefaults.shapeDetectionMode !== 'string' ||
+      !VALID_SHAPE_DETECTION_MODES.has(value.canvasDefaults.shapeDetectionMode)
+    ) {
+      errors.push(
+        `Invalid "canvasDefaults.shapeDetectionMode": ${String(value.canvasDefaults.shapeDetectionMode)}`,
+      );
     }
   }
 

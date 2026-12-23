@@ -264,6 +264,7 @@ export interface CanvasController {
   groupSelected(): GroupObject | null;
   ungroupSelected(): string[];
   toggleLockSelected(locked?: boolean): void;
+  convertInkToShapes(ids?: readonly string[]): CanvasObject[];
   bringToFront(ids?: readonly string[]): void;
   bringForward(ids?: readonly string[]): void;
   sendBackward(ids?: readonly string[]): void;

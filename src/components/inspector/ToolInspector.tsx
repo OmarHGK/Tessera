@@ -1,6 +1,7 @@
 import { Pencil, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useSettingsStore } from '../../store/settingsStore';
+import type { ShapeDetectionMode } from '../../types/settings';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type {
   ConnectorStyle,
@@ -785,6 +786,31 @@ export function ToolInspector() {
             void updateSettings({ canvasDefaults: { stylusOnlyDrawing } })
           }
         />
+
+        <div className="space-y-1.5 pt-1">
+          <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+            Shape Recognition
+          </div>
+          <SegmentedControl
+            size="xs"
+            value={canvasDefaults.shapeDetectionMode ?? 'hold'}
+            options={[
+              { value: 'off', label: 'Off' },
+              { value: 'hold', label: 'Hold' },
+              { value: 'auto', label: 'Auto' },
+            ]}
+            onChange={(shapeDetectionMode: ShapeDetectionMode) =>
+              void updateSettings({ canvasDefaults: { shapeDetectionMode } })
+            }
+          />
+          <p className="text-[10.5px] leading-snug text-[var(--text-tertiary)]">
+            {(canvasDefaults.shapeDetectionMode ?? 'hold') === 'auto'
+              ? 'Converts matching lines, arrows, and shapes automatically on release.'
+              : (canvasDefaults.shapeDetectionMode ?? 'hold') === 'hold'
+                ? 'Pause briefly at the end of a stroke to snap into a clean shape.'
+                : 'Keep all drawn strokes strictly freehand.'}
+          </p>
+        </div>
       </div>
     </div>
   );

@@ -69,6 +69,10 @@ function normalizeClientSettings(raw: AppSettings): AppSettings {
   return {
     ...DEFAULT_APP_SETTINGS,
     ...raw,
+    canvasDefaults: {
+      ...DEFAULT_APP_SETTINGS.canvasDefaults,
+      ...(raw?.canvasDefaults ?? {}),
+    },
     defaultBackground: stripPaperLayoutFromBackground(
       boardDefault ?? DEFAULT_BOARD_BACKGROUND,
     ),
