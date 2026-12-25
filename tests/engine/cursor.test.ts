@@ -25,6 +25,7 @@ const ALL_TOOLS: readonly ToolId[] = [
   'hand',
   'lasso',
   'eraser',
+  'laser',
   ...INK_TOOLS,
   'text',
   'shape',
@@ -133,6 +134,7 @@ describe('Transparent Hollow-Circle Canvas Cursor', () => {
     expect(getCursorForTool('hand', true, true)).toBe('grabbing');
     expect(getCursorForTool('text', false, false)).toBe('text');
     expect(getCursorForTool('eraser', false, false)).toBe('none');
+    expect(getCursorForTool('laser', false, false)).toBe('none');
   });
 
   it('returns a centered, completely transparent dual-contrast hollow-circle SVG cursor for all ink, lasso, and creation tools', () => {

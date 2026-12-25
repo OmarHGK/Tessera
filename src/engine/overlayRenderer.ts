@@ -19,7 +19,7 @@ import type {
   InkPoint,
   Point,
 } from '../types/document';
-import type { PenToolSettings } from '../types/tools';
+import type { LaserSettings, PenToolSettings } from '../types/tools';
 import { worldToScreen } from './camera';
 import { computeConnectorRoute, getObjectAnchorPorts } from './connectors';
 import {
@@ -56,6 +56,9 @@ export interface OverlayRenderState {
   eraserTrail: readonly { x: number; y: number; timestamp: number }[];
   eraserCursorWorld: Point | null;
   eraserRadiusWorld: number;
+  laserTrail?: readonly { x: number; y: number; timestamp: number; strokeId: number }[];
+  laserCursorWorld?: Point | null;
+  laserSettings?: LaserSettings;
   snapGuides: readonly SnapGuide[];
   portHighlightObjectId: string | null;
   snappedPort: { objectId: string; port: AnchorPortPosition } | null;
@@ -65,6 +68,26 @@ export interface OverlayRenderState {
 const ACCENT_STROKE = '#2563EB';
 const ACCENT_FILL = 'rgba(37, 99, 235, 0.08)';
 const GUIDE_STROKE = '#E11D48';
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.trim().replace('#', '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+    }
+  } else if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+    }
+  }
+  return `rgba(239, 68, 68, ${alpha.toFixed(3)})`;
+}
 
 function drawSelectionBox(
   ctx: CanvasRenderingContext2D,
@@ -519,6 +542,62 @@ export function renderInteractiveOverlay(
     ctx.strokeStyle = 'rgba(225, 29, 72, 0.72)';
     ctx.lineWidth = 1.25;
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // 10. Fading Laser Pointer trail & cursor dot
+  if (state.laserTrail && state.laserTrail.length >= 2 && state.laserSettings) {
+    const { color, size, fadeDurationMs } = state.laserSettings;
+    const fadeMs = Math.max(200, fadeDurationMs);
+    const now = performance.now();
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 1; i < state.laserTrail.length; i++) {
+      const a = state.laserTrail[i - 1];
+      const b = state.laserTrail[i];
+      if (a.strokeId !== b.strokeId) continue;
+      const age = Math.max(0, now - b.timestamp);
+      const t = Math.max(0, 1 - age / fadeMs);
+      if (t <= 0.01) continue;
+      const sa = worldToScreen(a, camera, viewport);
+      const sb = worldToScreen(b, camera, viewport);
+      // Soft outer glow
+      ctx.strokeStyle = hexToRgba(color, t * 0.35);
+      ctx.lineWidth = Math.max(2, size * 2.4 * t);
+      ctx.beginPath();
+      ctx.moveTo(sa.x, sa.y);
+      ctx.lineTo(sb.x, sb.y);
+      ctx.stroke();
+      // Bright core
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(t * 0.95).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.2, size * 0.85 * t);
+      ctx.beginPath();
+      ctx.moveTo(sa.x, sa.y);
+      ctx.lineTo(sb.x, sb.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  if (state.laserCursorWorld && state.laserSettings) {
+    const { color, size } = state.laserSettings;
+    const c = worldToScreen(state.laserCursorWorld, camera, viewport);
+    const outerR = Math.max(6, size * 1.65);
+    const innerR = Math.max(2.5, size * 0.55);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, outerR, 0, Math.PI * 2);
+    ctx.fillStyle = hexToRgba(color, 0.28);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, innerR + 1.5, 0, Math.PI * 2);
+    ctx.fillStyle = hexToRgba(color, 0.9);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, Math.max(1.5, innerR * 0.72), 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+    ctx.fill();
     ctx.restore();
   }
 }

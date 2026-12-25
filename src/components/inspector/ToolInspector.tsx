@@ -36,6 +36,7 @@ export function ToolInspector() {
   const setActiveTool = useWorkspaceStore((s) => s.setActiveTool);
   const updatePenSettings = useWorkspaceStore((s) => s.updatePenSettings);
   const updateEraserSettings = useWorkspaceStore((s) => s.updateEraserSettings);
+  const updateLaserSettings = useWorkspaceStore((s) => s.updateLaserSettings);
   const updateShapeDefaults = useWorkspaceStore((s) => s.updateShapeDefaults);
   const updateConnectorDefaults = useWorkspaceStore(
     (s) => s.updateConnectorDefaults,
@@ -112,6 +113,45 @@ export function ToolInspector() {
           description="Erase ink, lines, arrows, and hollow shapes while keeping filled shapes, nodes, images, and text untouched."
           checked={toolState.eraser.eraseInkOnly}
           onChange={(eraseInkOnly) => updateEraserSettings({ eraseInkOnly })}
+        />
+      </div>
+    );
+  }
+
+  // Laser pointer inspector
+  if (activeTool === 'laser') {
+    return (
+      <div className="space-y-4">
+        <SectionHeader title="Laser Pointer" />
+        <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+          Draw temporary glowing trails for presentations and screen-sharing.
+          Trails fade away automatically without modifying the board.
+        </p>
+        <ColorSwatchPicker
+          label="Beam Color"
+          value={toolState.laser.color}
+          swatches={['#EF4444', '#3B82F6', '#22C55E', '#F59E0B', '#A855F7', '#EC4899']}
+          onChange={(color) => updateLaserSettings({ color })}
+        />
+        <SliderField
+          label="Dot Size"
+          value={toolState.laser.size}
+          min={3}
+          max={16}
+          step={1}
+          unit="px"
+          onChange={(size) => updateLaserSettings({ size })}
+        />
+        <SliderField
+          label="Fade Duration"
+          value={toolState.laser.fadeDurationMs}
+          min={400}
+          max={2500}
+          step={100}
+          unit="ms"
+          onChange={(fadeDurationMs) =>
+            updateLaserSettings({ fadeDurationMs })
+          }
         />
       </div>
     );

@@ -223,11 +223,17 @@ export interface TesseraAPI {
     setFullscreen(fullscreen: boolean): Promise<void>;
     setTitle(title: string): Promise<void>;
     onMaximizedChange(callback: (isMaximized: boolean) => void): () => void;
+    onBeforeClose(callback: () => void): () => void;
+    confirmClose(): Promise<void>;
   };
 
   system: {
     getInfo(): Promise<SystemInfo>;
     openExternal(url: string): Promise<void>;
+    consumePendingOpenFiles(): Promise<string[]>;
+    onOpenFile(callback: (filePath: string) => void): () => void;
+    writeClipboardPng(pngBytes: Uint8Array): Promise<void>;
+    writeClipboardText(text: string): Promise<void>;
   };
 }
 
@@ -290,9 +296,15 @@ export const IPC_CHANNELS = {
   WINDOW_SET_FULLSCREEN: 'tessera:window:setFullscreen',
   WINDOW_SET_TITLE: 'tessera:window:setTitle',
   WINDOW_MAXIMIZED_EVENT: 'tessera:window:maximizedChanged',
+  WINDOW_BEFORE_CLOSE_EVENT: 'tessera:window:beforeClose',
+  WINDOW_CONFIRM_CLOSE: 'tessera:window:confirmClose',
 
   SYSTEM_GET_INFO: 'tessera:system:getInfo',
   SYSTEM_OPEN_EXTERNAL: 'tessera:system:openExternal',
+  SYSTEM_OPEN_FILE_EVENT: 'tessera:system:openFile',
+  SYSTEM_CONSUME_PENDING_FILES: 'tessera:system:consumePendingFiles',
+  SYSTEM_WRITE_CLIPBOARD_PNG: 'tessera:system:writeClipboardPng',
+  SYSTEM_WRITE_CLIPBOARD_TEXT: 'tessera:system:writeClipboardText',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

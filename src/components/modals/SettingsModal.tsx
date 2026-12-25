@@ -28,11 +28,16 @@ import {
   type PaperSizePreset,
 } from '../../types/document';
 import type { ExportFormat, PdfOrientation, PdfPaperSize } from '../../types/export';
-import type {
-  AppTheme,
-  ShapeDetectionMode,
-  ShortcutAction,
+import {
+  DEFAULT_SHORTCUTS,
+  type AppTheme,
+  type ShapeDetectionMode,
+  type ShortcutAction,
 } from '../../types/settings';
+import {
+  formatKeyboardEventToCombo,
+  normalizeComboForComparison,
+} from '../../utils/shortcuts';
 import {
   createPaperLayout,
   detectPaperMarginPreset,
@@ -62,6 +67,7 @@ const SHORTCUT_LABELS: Record<ShortcutAction, string> = {
   'tool.hand': 'Hand / Pan Tool',
   'tool.lasso': 'Freeform Lasso Select',
   'tool.eraser': 'Eraser Tool',
+  'tool.laser': 'Laser Pointer',
   'tool.ballpoint': 'Ballpoint Pen',
   'tool.fountain': 'Fountain Pen',
   'tool.pencil': 'Graphite Pencil',
@@ -135,6 +141,7 @@ export function SettingsModal() {
 
   const [section, setSection] = useState<SettingsSection>('appearance');
   const [shortcutFilter, setShortcutFilter] = useState('');
+  const [recordingAction, setRecordingAction] = useState<ShortcutAction | null>(null);
   const [cleaningAssets, setCleaningAssets] = useState(false);
   const [cleanResult, setCleanResult] = useState<string | null>(null);
   const [migrationMessage, setMigrationMessage] = useState<string | null>(null);
@@ -168,17 +175,45 @@ export function SettingsModal() {
       }
       setCleanResult(null);
       setMigrationMessage(null);
+      setRecordingAction(null);
     }
   }, [activeModal, settingsInitialSection]);
 
   useEffect(() => {
     if (activeModal !== 'settings') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (recordingAction) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          setRecordingAction(null);
+          return;
+        }
+        const combo = formatKeyboardEventToCombo(e);
+        if (!combo) return;
+        const normalized = normalizeComboForComparison(combo);
+        const conflict = (Object.keys(SHORTCUT_LABELS) as ShortcutAction[]).find(
+          (a) =>
+            a !== recordingAction &&
+            normalizeComboForComparison(settings.shortcuts[a]) === normalized,
+        );
+        void updateSettings({ shortcuts: { [recordingAction]: combo } });
+        setRecordingAction(null);
+        if (conflict) {
+          addToast({
+            kind: 'warning',
+            title: `Shortcut "${combo}" already assigned`,
+            description: `Also used by "${SHORTCUT_LABELS[conflict]}".`,
+            durationMs: 4500,
+          });
+        }
+        return;
+      }
       if (e.key === 'Escape') closeModal();
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeModal, closeModal]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [activeModal, closeModal, recordingAction, settings.shortcuts, updateSettings, addToast]);
 
   const filteredShortcuts = useMemo(() => {
     const q = shortcutFilter.trim().toLowerCase();
@@ -1093,32 +1128,84 @@ export function SettingsModal() {
             {/* 6. KEYBOARD SHORTCUTS */}
             {section === 'shortcuts' && (
               <div className="space-y-3">
-                <div className="relative">
-                  <Search
-                    size={13.5}
-                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--text-tertiary)]"
-                  />
-                  <input
-                    type="text"
-                    value={shortcutFilter}
-                    onChange={(e) => setShortcutFilter(e.target.value)}
-                    placeholder="Filter keyboard shortcuts…"
-                    className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] pr-3 pl-8 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
-                  />
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search
+                      size={13.5}
+                      className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--text-tertiary)]"
+                    />
+                    <input
+                      type="text"
+                      value={shortcutFilter}
+                      onChange={(e) => setShortcutFilter(e.target.value)}
+                      placeholder="Filter keyboard shortcuts…"
+                      className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-input)] pr-3 pl-8 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecordingAction(null);
+                      void updateSettings({
+                        shortcuts: { ...DEFAULT_SHORTCUTS },
+                      });
+                    }}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <RotateCcw size={12.5} />
+                    <span>Reset to Defaults</span>
+                  </button>
                 </div>
 
+                <p className="text-[11px] text-[var(--text-tertiary)]">
+                  Click any binding to record a new shortcut. Press{' '}
+                  <Kbd>Esc</Kbd> to cancel. Press <Kbd>?</Kbd> on the canvas
+                  anytime for the cheatsheet.
+                </p>
+
                 <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-panel)]">
-                  {filteredShortcuts.map((item) => (
-                    <div
-                      key={item.action}
-                      className="flex items-center justify-between px-3.5 py-2 text-[12px]"
-                    >
-                      <span className="text-[var(--text-primary)]">
-                        {item.label}
-                      </span>
-                      <Kbd>{item.combo}</Kbd>
-                    </div>
-                  ))}
+                  {filteredShortcuts.map((item) => {
+                    const isRecording = recordingAction === item.action;
+                    const normalized = normalizeComboForComparison(item.combo);
+                    const hasDuplicate = (
+                      Object.keys(SHORTCUT_LABELS) as ShortcutAction[]
+                    ).some(
+                      (a) =>
+                        a !== item.action &&
+                        normalizeComboForComparison(settings.shortcuts[a]) ===
+                          normalized,
+                    );
+                    return (
+                      <button
+                        key={item.action}
+                        type="button"
+                        onClick={() =>
+                          setRecordingAction(isRecording ? null : item.action)
+                        }
+                        className={`flex w-full items-center justify-between px-3.5 py-2 text-left text-[12px] transition-colors ${
+                          isRecording
+                            ? 'bg-[var(--accent-soft)]'
+                            : 'hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 text-[var(--text-primary)]">
+                          <span>{item.label}</span>
+                          {hasDuplicate && !isRecording && (
+                            <span className="rounded-[4px] bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                              Duplicate
+                            </span>
+                          )}
+                        </span>
+                        {isRecording ? (
+                          <span className="animate-pulse rounded-[5px] border border-[var(--accent-border)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-primary)]">
+                            Press keys…
+                          </span>
+                        ) : (
+                          <Kbd>{item.combo}</Kbd>
+                        )}
+                      </button>
+                    );
+                  })}
                   {filteredShortcuts.length === 0 && (
                     <div className="px-4 py-6 text-center text-[12px] text-[var(--text-tertiary)]">
                       No matching shortcuts.

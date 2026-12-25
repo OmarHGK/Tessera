@@ -18,7 +18,7 @@ import type {
   TextAlign,
 } from './document';
 
-export type SelectionToolId = 'select' | 'hand' | 'lasso' | 'eraser';
+export type SelectionToolId = 'select' | 'hand' | 'lasso' | 'eraser' | 'laser';
 
 export type CreationToolId =
   | 'text'
@@ -217,6 +217,15 @@ export interface EraserSettings {
   eraseInkOnly: boolean;
 }
 
+export interface LaserSettings {
+  /** Laser beam color (hex). */
+  color: string;
+  /** Laser core dot diameter in screen pixels. */
+  size: number;
+  /** Trail fade duration in milliseconds. */
+  fadeDurationMs: number;
+}
+
 export interface ShapeToolDefaults {
   shapeKind: ShapeKind;
   polygonSides: number;
@@ -284,6 +293,21 @@ export interface ToolState {
   quickSlots: PenQuickSlot[];
   colorSwatches: string[];
   eraser: EraserSettings;
+  laser: LaserSettings;
+  shape: ShapeToolDefaults;
+  line: LineToolDefaults;
+  arrow: LineToolDefaults;
+  connector: ConnectorToolDefaults;
+  node: NodeToolDefaults;
+  text: TextToolDefaults;
+  container: ContainerToolDefaults;
+}
+
+export interface PersistedToolDefaults {
+  activeTool: ToolId;
+  lastInkTool: InkToolPreset;
+  eraser: EraserSettings;
+  laser: LaserSettings;
   shape: ShapeToolDefaults;
   line: LineToolDefaults;
   arrow: LineToolDefaults;
@@ -467,6 +491,11 @@ export const DEFAULT_TOOL_STATE: ToolState = {
     size: 18,
     eraseInkOnly: true,
   },
+  laser: {
+    color: '#EF4444',
+    size: 6,
+    fadeDurationMs: 1100,
+  },
   shape: {
     shapeKind: 'rounded-rectangle',
     polygonSides: 6,
@@ -526,4 +555,18 @@ export const DEFAULT_TOOL_STATE: ToolState = {
     cornerRadius: 12,
     padding: 24,
   },
+};
+
+export const DEFAULT_PERSISTED_TOOL_DEFAULTS: PersistedToolDefaults = {
+  activeTool: DEFAULT_TOOL_STATE.activeTool,
+  lastInkTool: DEFAULT_TOOL_STATE.lastInkTool,
+  eraser: DEFAULT_TOOL_STATE.eraser,
+  laser: DEFAULT_TOOL_STATE.laser,
+  shape: DEFAULT_TOOL_STATE.shape,
+  line: DEFAULT_TOOL_STATE.line,
+  arrow: DEFAULT_TOOL_STATE.arrow,
+  connector: DEFAULT_TOOL_STATE.connector,
+  node: DEFAULT_TOOL_STATE.node,
+  text: DEFAULT_TOOL_STATE.text,
+  container: DEFAULT_TOOL_STATE.container,
 };

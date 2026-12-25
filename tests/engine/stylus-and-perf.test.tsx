@@ -577,4 +577,181 @@ describe('Stylus Press-and-Hold, Double-Click, Perf & Toolbar Regression Tests',
     useWorkspaceStore.getState().setAutosaveDebounceMs(999_999);
     expect(useWorkspaceStore.getState().autosaveDebounceMs).toBe(180_000);
   });
+
+  it('erases temporarily with hardware stylus tail-eraser and barrel button without switching activeTool', () => {
+    const doc = createEmptyBoardDocument({ title: 'Stylus Eraser Board' });
+    const now = doc.createdAt;
+    doc.objects['ink-1'] = {
+      id: 'ink-1',
+      type: 'ink',
+      toolPreset: 'ballpoint',
+      x: -20,
+      y: -10,
+      width: 60,
+      height: 20,
+      rotation: 0,
+      zIndex: 0,
+      locked: false,
+      visible: true,
+      opacity: 1,
+      createdAt: now,
+      updatedAt: now,
+      color: '#1C2430',
+      minWidth: 2.5,
+      maxWidth: 4,
+      smoothing: 0.4,
+      streamline: 0.3,
+      pressureCurve: { mode: 'gamma', gamma: 1, minPressure: 0.1, maxPressure: 1 },
+      taper: { start: 0, end: 0 },
+      blendMode: 'normal',
+      nibAngle: 0,
+      textureIntensity: 0,
+      points: [
+        { x: 0, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, timestamp: 0 },
+        { x: 60, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, timestamp: 16 },
+      ],
+    };
+    doc.objectOrder.push('ink-1');
+
+    const onDocumentChange = vi.fn();
+    const onContextMenu = vi.fn();
+    const controllerRef = React.createRef<CanvasController>();
+    act(() => {
+      root.render(
+        React.createElement(CanvasViewport, {
+          ref: controllerRef,
+          document: doc,
+          toolState: { ...DEFAULT_TOOL_STATE, activeTool: 'ballpoint' },
+          onDocumentChange,
+          onContextMenu,
+        }),
+      );
+    });
+
+    const viewport = host.querySelector('[data-tessera-viewport="true"]') as HTMLElement;
+
+    // 1. Inverted stylus tail eraser (button: 5, buttons: 32) at world (0, 0) -> screen (600, 400)
+    act(() => {
+      viewport.dispatchEvent(
+        makePointer('pointerdown', {
+          pointerId: 101,
+          pointerType: 'pen',
+          clientX: 600,
+          clientY: 400,
+          button: 5,
+          buttons: 32,
+        }),
+      );
+      viewport.dispatchEvent(
+        makePointer('pointermove', {
+          pointerId: 101,
+          pointerType: 'pen',
+          clientX: 625,
+          clientY: 400,
+          button: 0,
+          buttons: 32,
+        }),
+      );
+      viewport.dispatchEvent(
+        makePointer('pointerup', {
+          pointerId: 101,
+          pointerType: 'pen',
+          clientX: 625,
+          clientY: 400,
+          button: 5,
+          buttons: 0,
+        }),
+      );
+    });
+
+    expect(controllerRef.current?.getDocument().objects['ink-1']).toBeUndefined();
+    expect(onDocumentChange).toHaveBeenCalledTimes(1);
+
+    // Undo so we can test barrel button erasing too
+    act(() => {
+      controllerRef.current?.undo();
+    });
+    expect(controllerRef.current?.getDocument().objects['ink-1']).toBeDefined();
+
+    // 2. Stylus barrel button (button: 2, buttons: 2) erases and suppresses context menu
+    act(() => {
+      viewport.dispatchEvent(
+        makePointer('pointerdown', {
+          pointerId: 102,
+          pointerType: 'pen',
+          clientX: 600,
+          clientY: 400,
+          button: 2,
+          buttons: 2,
+        }),
+      );
+      viewport.dispatchEvent(
+        makePointer('pointerup', {
+          pointerId: 102,
+          pointerType: 'pen',
+          clientX: 600,
+          clientY: 400,
+          button: 2,
+          buttons: 0,
+        }),
+      );
+      viewport.dispatchEvent(makeContextMenuEvent(600, 400, 'pen'));
+    });
+
+    expect(controllerRef.current?.getDocument().objects['ink-1']).toBeUndefined();
+    expect(onContextMenu).not.toHaveBeenCalled();
+  });
+
+  it('fading laser pointer produces zero document mutations', () => {
+    const { doc } = makeTextDoc();
+    const onDocumentChange = vi.fn();
+    const controllerRef = React.createRef<CanvasController>();
+    act(() => {
+      root.render(
+        React.createElement(CanvasViewport, {
+          ref: controllerRef,
+          document: doc,
+          toolState: { ...DEFAULT_TOOL_STATE, activeTool: 'laser' },
+          onDocumentChange,
+        }),
+      );
+    });
+
+    const viewport = host.querySelector('[data-tessera-viewport="true"]') as HTMLElement;
+    act(() => {
+      viewport.dispatchEvent(
+        makePointer('pointerdown', {
+          pointerId: 201,
+          pointerType: 'mouse',
+          clientX: 400,
+          clientY: 300,
+          button: 0,
+          buttons: 1,
+        }),
+      );
+      viewport.dispatchEvent(
+        makePointer('pointermove', {
+          pointerId: 201,
+          pointerType: 'mouse',
+          clientX: 520,
+          clientY: 360,
+          button: 0,
+          buttons: 1,
+        }),
+      );
+      viewport.dispatchEvent(
+        makePointer('pointerup', {
+          pointerId: 201,
+          pointerType: 'mouse',
+          clientX: 520,
+          clientY: 360,
+          button: 0,
+          buttons: 0,
+        }),
+      );
+    });
+
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(controllerRef.current?.getDocument().objectOrder).toEqual(['txt-target']);
+  });
 });

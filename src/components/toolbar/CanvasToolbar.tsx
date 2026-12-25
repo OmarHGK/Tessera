@@ -5,9 +5,11 @@ import {
   Brush,
   ChevronUp,
   Circle,
+  CircleDot,
   Copy,
   Diamond,
   Eraser,
+  FileCode2,
   FileImage,
   FileText,
   Frame,
@@ -15,6 +17,7 @@ import {
   Hand,
   Hexagon,
   Highlighter,
+  Image as ImageIcon,
   ImagePlus,
   Lasso,
   Lock,
@@ -54,6 +57,7 @@ import {
 } from '../../types/tools';
 import { PenPinnedColorsEditor } from '../common/PenPinnedColorsEditor';
 import { Kbd, SegmentedControl, SliderField } from '../common/UiPrimitives';
+import { copySelectionAsPng, copySelectionAsSvg } from '../../utils/clipboardExport';
 
 export const PEN_META: readonly {
   id: InkToolPreset;
@@ -152,10 +156,19 @@ const CONNECTOR_OPTIONS: readonly { style: ConnectorStyle; label: string }[] = [
   { style: 'curved', label: 'Curved' },
 ];
 
+const LASER_COLOR_PRESETS: readonly { color: string; label: string }[] = [
+  { color: '#EF4444', label: 'Red' },
+  { color: '#3B82F6', label: 'Blue' },
+  { color: '#22C55E', label: 'Green' },
+  { color: '#F59E0B', label: 'Amber' },
+  { color: '#A855F7', label: 'Violet' },
+];
+
 type OpenPopover =
   | 'pen'
   | 'penColors'
   | 'eraser'
+  | 'laser'
   | 'shape'
   | 'connector'
   | 'node'
@@ -178,11 +191,16 @@ export function CanvasToolbar({
   const setActiveTool = useWorkspaceStore((s) => s.setActiveTool);
   const updatePenSettings = useWorkspaceStore((s) => s.updatePenSettings);
   const updateEraserSettings = useWorkspaceStore((s) => s.updateEraserSettings);
+  const updateLaserSettings = useWorkspaceStore((s) => s.updateLaserSettings);
   const updateShapeDefaults = useWorkspaceStore((s) => s.updateShapeDefaults);
   const updateConnectorDefaults = useWorkspaceStore(
     (s) => s.updateConnectorDefaults,
   );
   const updateNodeDefaults = useWorkspaceStore((s) => s.updateNodeDefaults);
+
+  const laserShortcut = useSettingsStore(
+    (s) => s.settings.shortcuts['tool.laser'] ?? 'K',
+  );
 
   const updatePenPinnedColor = useSettingsStore((s) => s.updatePenPinnedColor);
   const addPenPinnedColor = useSettingsStore((s) => s.addPenPinnedColor);
@@ -312,6 +330,26 @@ export function CanvasToolbar({
             className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <Copy size={13} />
+          </button>
+
+          <button
+            type="button"
+            title="Copy as PNG"
+            aria-label="Copy selection as PNG"
+            onClick={() => void copySelectionAsPng(activeDocument, selectedObjectIds)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ImageIcon size={13} />
+          </button>
+
+          <button
+            type="button"
+            title="Copy as SVG"
+            aria-label="Copy selection as SVG"
+            onClick={() => void copySelectionAsSvg(activeDocument, selectedObjectIds)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+          >
+            <FileCode2 size={13} />
           </button>
 
           {canGroup && (
@@ -646,6 +684,92 @@ export function CanvasToolbar({
                   className="accent-[var(--accent-primary)]"
                 />
               </label>
+            </div>
+          )}
+        </div>
+
+        {/* Fading Laser Pointer with quick popover */}
+        <div className="relative flex items-center">
+          <button
+            type="button"
+            title={`Laser Pointer (${laserShortcut})`}
+            aria-label="Laser pointer tool"
+            aria-pressed={activeTool === 'laser'}
+            onClick={() => {
+              if (activeTool === 'laser') {
+                togglePopover('laser');
+              } else {
+                setActiveTool('laser');
+                setOpenPopover(null);
+              }
+            }}
+            className={toolBtnClass(activeTool === 'laser')}
+          >
+            <CircleDot
+              size={15.5}
+              style={
+                activeTool === 'laser'
+                  ? { color: toolState.laser.color }
+                  : undefined
+              }
+            />
+            <ChevronUp
+              size={8}
+              className="absolute right-0.5 bottom-0.5 opacity-60"
+            />
+          </button>
+
+          {openPopover === 'laser' && (
+            <div className="tessera-float absolute bottom-full left-0 mb-2.5 w-[224px] rounded-[var(--radius-md)] p-3">
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+                Laser Pointer
+              </div>
+              <div className="mb-3 flex items-center gap-1.5">
+                {LASER_COLOR_PRESETS.map((preset) => {
+                  const selected =
+                    toolState.laser.color.toUpperCase() ===
+                    preset.color.toUpperCase();
+                  return (
+                    <button
+                      key={preset.color}
+                      type="button"
+                      title={preset.label}
+                      aria-label={`Laser color ${preset.label}`}
+                      onClick={() =>
+                        updateLaserSettings({ color: preset.color })
+                      }
+                      className={`h-5 w-5 rounded-full border transition-transform hover:scale-110 ${
+                        selected
+                          ? 'ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--surface-panel)] border-white'
+                          : 'border-black/15'
+                      }`}
+                      style={{ backgroundColor: preset.color }}
+                    />
+                  );
+                })}
+              </div>
+              <div className="space-y-2.5">
+                <SliderField
+                  label="Dot Size"
+                  value={toolState.laser.size}
+                  min={3}
+                  max={16}
+                  step={1}
+                  unit="px"
+                  onChange={(size) => updateLaserSettings({ size })}
+                />
+                <SliderField
+                  label="Fade Duration"
+                  value={toolState.laser.fadeDurationMs}
+                  min={400}
+                  max={2500}
+                  step={100}
+                  unit="ms"
+                  onChange={(fadeDurationMs) =>
+                    updateLaserSettings({ fadeDurationMs })
+                  }
+                />
+              </div>
             </div>
           )}
         </div>

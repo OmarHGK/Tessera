@@ -6,6 +6,12 @@ import { createStorageService } from '../../electron/storage';
 import { detectImageDimensions } from '../../electron/storage/imageDimensions';
 import { normalizeSettings } from '../../electron/storage/settingsStore';
 import {
+  loadWindowState,
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  saveWindowStateSync,
+} from '../../electron/windowState';
+import {
   validateAppSettings,
   validatePenPinnedColors,
 } from '../../electron/storage/validation';
@@ -537,5 +543,63 @@ describe('Tessera Storage — Image Dimensions, Local Assets, Settings & Storage
     expect(sanitized.penPinnedColors.brush).toEqual([
       ...DEFAULT_PEN_PINNED_COLORS.brush,
     ]);
+  });
+
+  it('backfills toolDefaults and laser shortcut cleanly for legacy settings files', async () => {
+    const { storageRoot } = await createTempEnv();
+    const legacy = normalizeSettings(
+      {
+        appTheme: 'dark',
+        penDefaults: {
+          fountain: {
+            streamline: 0.72,
+            smoothing: 0.8,
+          },
+        },
+      },
+      storageRoot,
+    );
+    expect(legacy.appTheme).toBe('dark');
+    expect(legacy.penDefaults.fountain.streamline).toBe(0.72);
+    expect(legacy.penDefaults.fountain.smoothing).toBe(0.8);
+    expect(legacy.penDefaults.fountain.size).toBe(
+      DEFAULT_APP_SETTINGS.penDefaults.fountain.size,
+    );
+    expect(legacy.toolDefaults).toEqual(DEFAULT_APP_SETTINGS.toolDefaults);
+    expect(legacy.shortcuts['tool.laser']).toBe('K');
+  });
+
+  it('persists window bounds, clamps minimums, and drops off-screen positions', async () => {
+    const { userDataPath } = await createTempEnv();
+    const displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }];
+
+    saveWindowStateSync(userDataPath, {
+      x: 120,
+      y: 80,
+      width: 1280,
+      height: 760,
+      isMaximized: true,
+    });
+    expect(loadWindowState(userDataPath, displays)).toEqual({
+      x: 120,
+      y: 80,
+      width: 1280,
+      height: 760,
+      isMaximized: true,
+    });
+
+    // Small dimensions are clamped; disconnected monitor position is dropped
+    saveWindowStateSync(userDataPath, {
+      x: 4000,
+      y: 2000,
+      width: 400,
+      height: 300,
+      isMaximized: false,
+    });
+    expect(loadWindowState(userDataPath, displays)).toEqual({
+      width: MIN_WINDOW_WIDTH,
+      height: MIN_WINDOW_HEIGHT,
+      isMaximized: false,
+    });
   });
 });

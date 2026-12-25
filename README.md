@@ -62,9 +62,9 @@ pnpm dev:web
 | `pnpm dev:web` | Starts Vite dev server in browser mode (`http://127.0.0.1:5173`) using `src/services/browserBridge.ts`. |
 | `pnpm typecheck` | Runs strict TypeScript checks for both renderer (`tsconfig.json`) and Electron main/preload (`tsconfig.node.json`). |
 | `pnpm build` | Builds production renderer (`dist/`) and Electron CJS bundles (`dist-electron/{main,preload}.cjs`). |
-| `pnpm test` | Runs the complete Vitest suite (14 test files, **81/81 tests passing** across `tests/contracts`, `tests/storage`, `tests/engine`, `tests/export`, `tests/ui`). |
+| `pnpm test` | Runs the complete Vitest suite (22 test files, **146/146 tests passing** across `tests/contracts`, `tests/storage`, `tests/engine`, `tests/export`, `tests/ui`). |
 | `pnpm package:dir` | Builds an unpacked Windows desktop executable in `release/win-unpacked/Tessera.exe`. |
-| `pnpm package:win` | Builds production Windows artifacts in `release/`: NSIS installer (`release/Tessera-0.1.7-x64-Setup.exe`), standalone portable executable (`release/Tessera-0.1.7-x64-Portable.exe`), and unpacked executable (`release/win-unpacked/Tessera.exe`). |
+| `pnpm package:win` | Builds production Windows artifacts in `release/`: NSIS installer (`release/Tessera-0.1.8-x64-Setup.exe`), standalone portable executable (`release/Tessera-0.1.8-x64-Portable.exe`), and unpacked executable (`release/win-unpacked/Tessera.exe`). |
 
 ---
 

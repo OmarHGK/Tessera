@@ -16,6 +16,7 @@ import { BackupsDialog } from './components/modals/BackupsDialog';
 import { ExportDialog } from './components/modals/ExportDialog';
 import { ImportPdfDialog } from './components/modals/ImportPdfDialog';
 import { SettingsModal } from './components/modals/SettingsModal';
+import { ShortcutsModal } from './components/modals/ShortcutsModal';
 import { CanvasToolbar } from './components/toolbar/CanvasToolbar';
 import {
   CanvasViewport,
@@ -74,11 +75,50 @@ export default function App() {
   const imageFileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeFileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingImagePosRef = useRef<Point | null>(null);
+  const closingInProgressRef = useRef(false);
 
   // Global keyboard shortcuts & clipboard paste
   useKeyboardShortcuts({ searchInputRef });
 
-  // Bootstrap Settings + Library + Initial Board
+  // Reusable native `.tessera` importer for dialogs, launch argv, and second-instance events
+  const importNativeBoardFromPath = useCallback(
+    async (filePath: string) => {
+      const lib = useLibraryStore.getState();
+      let targetNotebookId =
+        lib.activeNotebookId ?? lib.tree.notebooks[0]?.notebook.id;
+      if (!targetNotebookId) {
+        const nb = await createNotebook({
+          name: 'Workspace',
+          icon: 'compass',
+          accentColor: '#2563EB',
+        });
+        targetNotebookId = nb.id;
+      }
+      try {
+        const api = getTesseraAPI();
+        const meta = await api.board.importNative(
+          filePath,
+          targetNotebookId,
+          lib.activeSectionId,
+        );
+        await loadTree();
+        await openBoard(meta.id);
+        addToast({
+          kind: 'success',
+          title: `Imported "${meta.title}"`,
+        });
+      } catch (err) {
+        addToast({
+          kind: 'error',
+          title: 'Failed to import .tessera board',
+          description: err instanceof Error ? err.message : 'Invalid file',
+        });
+      }
+    },
+    [createNotebook, loadTree, openBoard, addToast],
+  );
+
+  // Bootstrap Settings + Library + Initial Board + Desktop Hooks
   useEffect(() => {
     let cancelled = false;
 
@@ -88,15 +128,7 @@ export default function App() {
         if (cancelled) return;
 
         const ws = useWorkspaceStore.getState();
-        ws.setSidebarOpen(loadedSettings.sidebarBehavior.defaultOpen);
-        ws.setSidebarWidth(loadedSettings.sidebarBehavior.width);
-        ws.setInspectorOpen(loadedSettings.sidebarBehavior.inspectorOpen);
-        ws.setInspectorWidth(loadedSettings.sidebarBehavior.inspectorWidth);
-        ws.setMinimapVisible(loadedSettings.canvasDefaults.showMinimap);
-        ws.hydratePensFromSettings(loadedSettings.penDefaults);
-        ws.setAutosaveDebounceMs(
-          (loadedSettings.backupSettings.autosaveIntervalSeconds ?? 30) * 1000,
-        );
+        ws.hydrateFromSettings(loadedSettings);
 
         const tree = await loadTree();
         if (cancelled) return;
@@ -110,6 +142,15 @@ export default function App() {
 
         if (preferred) {
           await openBoard(preferred);
+        }
+
+        // Open any `.tessera` files passed via Windows file association on startup
+        if (isDesktopRuntime() && !cancelled) {
+          const pendingFiles = await getTesseraAPI().system.consumePendingOpenFiles();
+          for (const filePath of pendingFiles) {
+            if (cancelled) break;
+            await importNativeBoardFromPath(filePath);
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -133,18 +174,55 @@ export default function App() {
     void api.window.isMaximized().then((m) => setWindowMaximized(m));
     const unsubMax = api.window.onMaximizedChange((m) => setWindowMaximized(m));
 
+    // Graceful save-on-close for Alt+F4 / taskbar close / window X
+    const unsubBeforeClose = api.window.onBeforeClose(() => {
+      if (closingInProgressRef.current) return;
+      closingInProgressRef.current = true;
+      void (async () => {
+        try {
+          const ws = useWorkspaceStore.getState();
+          const shouldBackup =
+            useSettingsStore.getState().settings.backupSettings.backupOnClose;
+          const hadDirtyOrSaved = Boolean(ws.activeDocument && (ws.isDirty || ws.lastSavedAt));
+          const activeBoardId = ws.activeDocument?.id ?? null;
+          await Promise.allSettled([ws.flushSave(), ws.flushPendingSettings()]);
+          if (shouldBackup && activeBoardId && hadDirtyOrSaved) {
+            await api.board.createBackup(activeBoardId, 'auto').catch(() => {});
+          }
+        } finally {
+          await api.window.confirmClose();
+        }
+      })();
+    });
+
+    // Listen for `.tessera` files opened while app is already running
+    const unsubOpenFile = api.system.onOpenFile((filePath) => {
+      void importNativeBoardFromPath(filePath);
+    });
+
     const handleBeforeUnload = () => {
-      void useWorkspaceStore.getState().flushSave();
+      const ws = useWorkspaceStore.getState();
+      void ws.flushSave();
+      void ws.flushPendingSettings();
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
       cancelled = true;
       unsubMax();
+      unsubBeforeClose();
+      unsubOpenFile();
       window.removeEventListener('beforeunload', handleBeforeUnload);
       setCanvasController(null);
     };
-  }, [loadSettings, loadTree, openBoard, setWindowMaximized, addToast]);
+  }, [
+    loadSettings,
+    loadTree,
+    openBoard,
+    setWindowMaximized,
+    addToast,
+    importNativeBoardFromPath,
+  ]);
 
   const engineSettings = useMemo<CanvasEngineSettings>(
     () => ({
@@ -237,18 +315,6 @@ export default function App() {
   );
 
   const handleImportNativeBoard = useCallback(async () => {
-    const lib = useLibraryStore.getState();
-    let targetNotebookId =
-      lib.activeNotebookId ?? lib.tree.notebooks[0]?.notebook.id;
-    if (!targetNotebookId) {
-      const nb = await createNotebook({
-        name: 'Workspace',
-        icon: 'compass',
-        accentColor: '#2563EB',
-      });
-      targetNotebookId = nb.id;
-    }
-
     if (isDesktopRuntime()) {
       const api = getTesseraAPI();
       const paths = await api.dialogs.openFile({
@@ -256,29 +322,11 @@ export default function App() {
         filters: [{ name: 'Tessera Board', extensions: ['tessera', 'json'] }],
       });
       if (!paths || paths.length === 0) return;
-      try {
-        const meta = await api.board.importNative(
-          paths[0],
-          targetNotebookId,
-          lib.activeSectionId,
-        );
-        await loadTree();
-        await openBoard(meta.id);
-        addToast({
-          kind: 'success',
-          title: `Imported "${meta.title}"`,
-        });
-      } catch (err) {
-        addToast({
-          kind: 'error',
-          title: 'Failed to import .tessera board',
-          description: err instanceof Error ? err.message : 'Invalid file',
-        });
-      }
+      await importNativeBoardFromPath(paths[0]);
     } else {
       nativeFileInputRef.current?.click();
     }
-  }, [createNotebook, loadTree, openBoard, addToast]);
+  }, [importNativeBoardFromPath]);
 
   const handleQuickCreateBoard = async (layoutMode: CanvasLayoutMode = 'infinite') => {
     const lib = useLibraryStore.getState();
@@ -628,6 +676,7 @@ export default function App() {
       <ImportPdfDialog />
       <BackupsDialog />
       <SettingsModal />
+      <ShortcutsModal />
       <ConfirmDialog />
       <ToastContainer />
     </div>

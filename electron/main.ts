@@ -11,7 +11,17 @@
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  ClipboardItem,
+  dialog,
+  ipcMain,
+  protocol,
+  screen,
+  shell,
+} from 'electron';
 import {
   IPC_CHANNELS,
   type DirectoryDialogOptions,
@@ -21,9 +31,62 @@ import {
 } from '../src/types/ipc';
 import { createStorageService } from './storage';
 import type { StorageService } from './types';
+import {
+  loadWindowState,
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  saveWindowStateSync,
+} from './windowState';
 
 let mainWindow: BrowserWindow | null = null;
 let storageService: StorageService | null = null;
+let isClosingApproved = false;
+let closeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let rendererReadyForFiles = false;
+
+function extractTesseraPathsFromArgv(argv: readonly string[]): string[] {
+  const results: string[] = [];
+  for (const raw of argv) {
+    if (!raw || raw.startsWith('-')) continue;
+    const cleaned = raw.replace(/^"+|"+$/g, '');
+    if (!cleaned.toLowerCase().endsWith('.tessera')) continue;
+    const resolved = path.resolve(cleaned);
+    if (existsSync(resolved) && !results.includes(resolved)) {
+      results.push(resolved);
+    }
+  }
+  return results;
+}
+
+const pendingOpenFiles: string[] = extractTesseraPathsFromArgv(
+  process.argv.slice(1),
+);
+
+function dispatchOpenFiles(filePaths: readonly string[]): void {
+  if (filePaths.length === 0) return;
+  if (
+    mainWindow &&
+    !mainWindow.webContents.isDestroyed() &&
+    rendererReadyForFiles
+  ) {
+    for (const filePath of filePaths) {
+      mainWindow.webContents.send(IPC_CHANNELS.SYSTEM_OPEN_FILE_EVENT, filePath);
+    }
+  } else {
+    for (const filePath of filePaths) {
+      if (!pendingOpenFiles.includes(filePath)) {
+        pendingOpenFiles.push(filePath);
+      }
+    }
+  }
+}
+
+function clearCloseFallbackTimer(): void {
+  if (closeFallbackTimer !== null) {
+    clearTimeout(closeFallbackTimer);
+    closeFallbackTimer = null;
+  }
+}
 
 // Register `tessera-asset://` as a privileged scheme before app ready
 protocol.registerSchemesAsPrivileged([
@@ -366,7 +429,13 @@ function registerIpcHandlers(storage: StorageService): void {
     mainWindow?.setTitle(title);
   });
 
-  // System Info
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CONFIRM_CLOSE, () => {
+    clearCloseFallbackTimer();
+    isClosingApproved = true;
+    mainWindow?.close();
+  });
+
+  // System Info, File Association & OS Clipboard
   ipcMain.handle(IPC_CHANNELS.SYSTEM_GET_INFO, (): SystemInfo => {
     const platform =
       process.platform === 'win32' ||
@@ -390,6 +459,33 @@ function registerIpcHandlers(storage: StorageService): void {
       await shell.openExternal(url);
     }
   });
+
+  ipcMain.handle(IPC_CHANNELS.SYSTEM_CONSUME_PENDING_FILES, () => {
+    rendererReadyForFiles = true;
+    const files = [...pendingOpenFiles];
+    pendingOpenFiles.length = 0;
+    return files;
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.SYSTEM_WRITE_CLIPBOARD_PNG,
+    async (_e, pngBytes: Uint8Array) => {
+      if (!pngBytes || pngBytes.byteLength === 0) {
+        throw new Error('Failed to encode PNG image for clipboard.');
+      }
+      const copy = new Uint8Array(pngBytes.byteLength);
+      copy.set(pngBytes);
+      const blob = new Blob([copy.buffer], { type: 'image/png' });
+      await clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.SYSTEM_WRITE_CLIPBOARD_TEXT,
+    async (_e, text: string) => {
+      await clipboard.writeText(String(text));
+    },
+  );
 }
 
 function resolveAppIconPath(): string | undefined {
@@ -403,11 +499,19 @@ function resolveAppIconPath(): string | undefined {
 
 function createMainWindow(): BrowserWindow {
   const iconPath = resolveAppIconPath();
+  const userDataPath = app.getPath('userData');
+  const initialState = loadWindowState(userDataPath, screen.getAllDisplays());
+  isClosingApproved = false;
+  rendererReadyForFiles = false;
+  clearCloseFallbackTimer();
+
   const win = new BrowserWindow({
-    width: 1440,
-    height: 920,
-    minWidth: 960,
-    minHeight: 620,
+    x: initialState.x,
+    y: initialState.y,
+    width: initialState.width,
+    height: initialState.height,
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     title: 'Tessera — Think without boundaries',
     icon: iconPath,
     frame: false,
@@ -423,19 +527,74 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null;
+  const persistWindowState = () => {
+    if (win.isDestroyed()) return;
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    saveWindowStateSync(userDataPath, {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      isMaximized,
+    });
+  };
+  const schedulePersistWindowState = () => {
+    if (saveBoundsTimer !== null) clearTimeout(saveBoundsTimer);
+    saveBoundsTimer = setTimeout(() => {
+      saveBoundsTimer = null;
+      persistWindowState();
+    }, 300);
+  };
+
   win.once('ready-to-show', () => {
+    if (initialState.isMaximized) {
+      win.maximize();
+    }
     win.show();
   });
 
+  win.on('resize', schedulePersistWindowState);
+  win.on('move', schedulePersistWindowState);
+
   win.on('maximize', () => {
+    schedulePersistWindowState();
     win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_EVENT, true);
   });
 
   win.on('unmaximize', () => {
+    schedulePersistWindowState();
     win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_EVENT, false);
   });
 
+  win.on('close', (e) => {
+    if (saveBoundsTimer !== null) {
+      clearTimeout(saveBoundsTimer);
+      saveBoundsTimer = null;
+    }
+    persistWindowState();
+
+    if (!isClosingApproved && !win.webContents.isDestroyed()) {
+      e.preventDefault();
+      win.webContents.send(IPC_CHANNELS.WINDOW_BEFORE_CLOSE_EVENT);
+      clearCloseFallbackTimer();
+      closeFallbackTimer = setTimeout(() => {
+        closeFallbackTimer = null;
+        isClosingApproved = true;
+        if (!win.isDestroyed()) {
+          win.close();
+        }
+      }, 3000);
+    }
+  });
+
   win.on('closed', () => {
+    clearCloseFallbackTimer();
+    if (saveBoundsTimer !== null) {
+      clearTimeout(saveBoundsTimer);
+      saveBoundsTimer = null;
+    }
     if (mainWindow === win) {
       mainWindow = null;
     }
@@ -455,11 +614,13 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
+    const incomingFiles = extractTesseraPathsFromArgv(commandLine.slice(1));
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
+    dispatchOpenFiles(incomingFiles);
   });
 
   app.whenReady().then(async () => {

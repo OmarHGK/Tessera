@@ -61,6 +61,9 @@ export function TopBar({
     (s) => s.updateActiveBoardTitle,
   );
   const flushSave = useWorkspaceStore((s) => s.flushSave);
+  const flushPendingSettings = useWorkspaceStore(
+    (s) => s.flushPendingSettings,
+  );
   const openExportModal = useWorkspaceStore((s) => s.openExportModal);
   const openSettingsModal = useWorkspaceStore((s) => s.openSettingsModal);
   const openModal = useWorkspaceStore((s) => s.openModal);
@@ -129,7 +132,7 @@ export function TopBar({
   };
 
   const handleWindowClose = async () => {
-    await flushSave();
+    await Promise.allSettled([flushSave(), flushPendingSettings()]);
     await getTesseraAPI().window.close();
   };
 

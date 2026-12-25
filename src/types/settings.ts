@@ -15,10 +15,15 @@ import type {
 } from './document';
 import { DEFAULT_BOARD_BACKGROUND, DEFAULT_PAPER_BACKGROUND } from './document';
 import type { ExportFormat, PdfOrientation, PdfPaperSize } from './export';
-import type { PenPinnedColorsMap, PenToolSettings } from './tools';
+import type {
+  PenPinnedColorsMap,
+  PenToolSettings,
+  PersistedToolDefaults,
+} from './tools';
 import {
   createDefaultPenPinnedColors,
   DEFAULT_PEN_SETTINGS,
+  DEFAULT_PERSISTED_TOOL_DEFAULTS,
   DEFAULT_PRESSURE_CURVE,
 } from './tools';
 
@@ -31,6 +36,7 @@ export type ShortcutAction =
   | 'tool.hand'
   | 'tool.lasso'
   | 'tool.eraser'
+  | 'tool.laser'
   | 'tool.ballpoint'
   | 'tool.fountain'
   | 'tool.pencil'
@@ -134,6 +140,7 @@ export interface AppSettings {
   appTheme: AppTheme;
   canvasDefaults: CanvasDefaultSettings;
   penDefaults: Record<InkToolPreset, PenToolSettings>;
+  toolDefaults: PersistedToolDefaults;
   penPinnedColors: PenPinnedColorsMap;
   pressureSensitivity: PressureSensitivitySettings;
   defaultBackground: BoardBackground;
@@ -155,6 +162,7 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   'tool.hand': 'H',
   'tool.lasso': 'L',
   'tool.eraser': 'E',
+  'tool.laser': 'K',
   'tool.ballpoint': '1',
   'tool.fountain': '2',
   'tool.pencil': '3',
@@ -207,6 +215,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     hardwareAcceleration: true,
   },
   penDefaults: DEFAULT_PEN_SETTINGS,
+  toolDefaults: DEFAULT_PERSISTED_TOOL_DEFAULTS,
   penPinnedColors: createDefaultPenPinnedColors(),
   pressureSensitivity: {
     globalCurve: DEFAULT_PRESSURE_CURVE,

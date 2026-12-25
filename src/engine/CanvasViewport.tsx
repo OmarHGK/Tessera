@@ -144,6 +144,12 @@ type InteractionMode =
       pointerId: number;
       lastWorld: Point;
       erasedIds: Set<string>;
+      temporary?: boolean;
+    }
+  | {
+      kind: 'laser';
+      pointerId: number;
+      strokeId: number;
     }
   | {
       kind: 'marquee';
@@ -232,6 +238,10 @@ interface EngineRuntime {
   lassoPoints: Point[];
   eraserTrail: Array<{ x: number; y: number; timestamp: number }>;
   eraserCursorWorld: Point | null;
+  laserTrail: Array<{ x: number; y: number; timestamp: number; strokeId: number }>;
+  laserCursorWorld: Point | null;
+  laserStrokeCounter: number;
+  suppressNextContextMenuUntil: number;
   snapGuides: SnapGuide[];
   hiddenDuringErase: Set<string>;
   editingObjectId: string | null;
@@ -329,6 +339,22 @@ export function createHollowCircleCursor(
   return cursor;
 }
 
+export function isPenEraserEvent(e: {
+  pointerType: string;
+  button: number;
+  buttons: number;
+}): boolean {
+  return e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0);
+}
+
+export function isPenBarrelButtonEvent(e: {
+  pointerType: string;
+  button: number;
+  buttons: number;
+}): boolean {
+  return e.pointerType === 'pen' && (e.button === 2 || (e.buttons & 2) !== 0);
+}
+
 export function getCursorForTool(
   tool: string,
   spacePressed: boolean,
@@ -339,7 +365,7 @@ export function getCursorForTool(
   if (spacePressed || tool === 'hand') return 'grab';
   if (tool === 'select') return 'default';
   if (tool === 'text') return 'text';
-  if (tool === 'eraser') return 'none';
+  if (tool === 'eraser' || tool === 'laser') return 'none';
 
   const darkSurface = options?.backgroundColor
     ? isDarkColor(options.backgroundColor)
@@ -513,6 +539,10 @@ export const CanvasViewport = React.forwardRef<
       lassoPoints: [],
       eraserTrail: [],
       eraserCursorWorld: null,
+      laserTrail: [],
+      laserCursorWorld: null,
+      laserStrokeCounter: 0,
+      suppressNextContextMenuUntil: 0,
       snapGuides: [],
       hiddenDuringErase: new Set(),
       editingObjectId: null,
@@ -709,6 +739,9 @@ export const CanvasViewport = React.forwardRef<
           eraserTrail: rt.eraserTrail,
           eraserCursorWorld: rt.eraserCursorWorld,
           eraserRadiusWorld: ts.eraser.size,
+          laserTrail: rt.laserTrail,
+          laserCursorWorld: rt.laserCursorWorld,
+          laserSettings: ts.laser,
           snapGuides: rt.snapGuides,
           portHighlightObjectId: rt.portHighlightObjectId,
           snappedPort: rt.snappedPort,
@@ -718,14 +751,25 @@ export const CanvasViewport = React.forwardRef<
       }
       rt.dirty.overlay = false;
 
-      // Keep fading eraser trail smoothly animated until gone
+      // Keep fading eraser and laser trails smoothly animated until gone
+      let keepAnimating = false;
+      const now = performance.now();
       if (rt.eraserTrail.length > 0) {
-        const now = performance.now();
         rt.eraserTrail = rt.eraserTrail.filter((p) => now - p.timestamp < 280);
         if (rt.eraserTrail.length > 0) {
-          rt.dirty.overlay = true;
-          rt.rafId = requestAnimationFrame(flushRender);
+          keepAnimating = true;
         }
+      }
+      if (rt.laserTrail.length > 0) {
+        const fadeMs = Math.max(200, toolStateRef.current.laser.fadeDurationMs);
+        rt.laserTrail = rt.laserTrail.filter((p) => now - p.timestamp < fadeMs);
+        if (rt.laserTrail.length > 0) {
+          keepAnimating = true;
+        }
+      }
+      if (keepAnimating) {
+        rt.dirty.overlay = true;
+        rt.rafId = requestAnimationFrame(flushRender);
       }
     }
   }, [getSelectionBoxAndRotation, resolveImage]);
@@ -1107,6 +1151,10 @@ export const CanvasViewport = React.forwardRef<
     syncCursor(rt);
     if (toolState.activeTool !== 'eraser' && rt.eraserCursorWorld) {
       rt.eraserCursorWorld = null;
+      scheduleRender({ overlay: true });
+    }
+    if (toolState.activeTool !== 'laser' && rt.laserCursorWorld) {
+      rt.laserCursorWorld = null;
       scheduleRender({ overlay: true });
     }
     if (toolState.activeTool !== 'connector' && (rt.portHighlightObjectId || rt.snappedPort)) {
@@ -2018,8 +2066,12 @@ export const CanvasViewport = React.forwardRef<
       }
     }
 
-    // Ignore right-click here (handled by onContextMenu)
-    if (e.button === 2) return;
+    const isStylusTailEraser = isPenEraserEvent(e);
+    const isStylusBarrelErase = isPenBarrelButtonEvent(e);
+    const isTempStylusErase = isStylusTailEraser || isStylusBarrelErase;
+
+    // Ignore non-pen right-click here (handled by onContextMenu)
+    if (e.button === 2 && !isStylusBarrelErase) return;
 
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -2031,7 +2083,9 @@ export const CanvasViewport = React.forwardRef<
     const touchForcedPan =
       e.pointerType === 'touch' &&
       settings.canvasDefaults.stylusOnlyDrawing &&
-      (isInkTool(ts.activeTool) || ts.activeTool === 'eraser');
+      (isInkTool(ts.activeTool) ||
+        ts.activeTool === 'eraser' ||
+        ts.activeTool === 'laser');
 
     if (e.button === 1 || rt.spacePressed || ts.activeTool === 'hand' || touchForcedPan) {
       const showGrabbingCursor =
@@ -2050,6 +2104,54 @@ export const CanvasViewport = React.forwardRef<
 
     const activeTool = ts.activeTool;
     const paper = getEffectivePaperLayout(rt.doc.background);
+
+    // 0. Hardware Stylus Tail-Eraser / Barrel Button (temporary erase without changing activeTool)
+    if (isTempStylusErase) {
+      if (isStylusBarrelErase) {
+        rt.suppressNextContextMenuUntil = performance.now() + 500;
+      }
+      const eraseInkOnly =
+        ts.eraser.mode === 'stroke' ? ts.eraser.eraseInkOnly : false;
+      const hits = hitTestEraserSegment(
+        rt.doc,
+        rt.spatialIndex,
+        worldPt,
+        worldPt,
+        ts.eraser.size,
+        eraseInkOnly,
+      );
+      const erasedIds = new Set<string>(hits);
+      for (const id of hits) rt.hiddenDuringErase.add(id);
+      rt.eraserCursorWorld = worldPt;
+      rt.eraserTrail = [{ x: worldPt.x, y: worldPt.y, timestamp: performance.now() }];
+      rt.interaction = {
+        kind: 'erase',
+        pointerId: e.pointerId,
+        lastWorld: worldPt,
+        erasedIds,
+        temporary: true,
+      };
+      rt.lastDrawTimestamp = performance.now();
+      setDrawingActive(rt, true);
+      scheduleRender({ scene: hits.length > 0, overlay: true });
+      return;
+    }
+
+    // 0b. Fading Laser Pointer (non-destructive presentation tool)
+    if (activeTool === 'laser') {
+      rt.laserStrokeCounter += 1;
+      const strokeId = rt.laserStrokeCounter;
+      const now = performance.now();
+      rt.laserCursorWorld = worldPt;
+      rt.laserTrail.push({ x: worldPt.x, y: worldPt.y, timestamp: now, strokeId });
+      rt.interaction = {
+        kind: 'laser',
+        pointerId: e.pointerId,
+        strokeId,
+      };
+      scheduleRender({ overlay: true });
+      return;
+    }
 
     // 1. 7 Pen Tools (Windows Ink)
     if (isInkTool(activeTool)) {
@@ -2410,10 +2512,22 @@ export const CanvasViewport = React.forwardRef<
 
     const mode = rt.interaction;
 
-    // Idle hover feedback (Select hover outline, Eraser cursor ring, Connector anchor ports)
+    // Idle hover feedback (Stylus inverted eraser, Select hover outline, Eraser cursor ring, Laser dot, Connector anchor ports)
     if (mode.kind === 'idle') {
+      if (isPenEraserEvent(e)) {
+        rt.eraserCursorWorld = worldPt;
+        scheduleRender({ overlay: true });
+        return;
+      }
+      if (ts.activeTool !== 'eraser' && rt.eraserCursorWorld) {
+        rt.eraserCursorWorld = null;
+        scheduleRender({ overlay: true });
+      }
       if (ts.activeTool === 'eraser') {
         rt.eraserCursorWorld = worldPt;
+        scheduleRender({ overlay: true });
+      } else if (ts.activeTool === 'laser') {
+        rt.laserCursorWorld = worldPt;
         scheduleRender({ overlay: true });
       } else if (ts.activeTool === 'connector') {
         const snap = findNearestAnchorPort(
@@ -2528,6 +2642,43 @@ export const CanvasViewport = React.forwardRef<
         }
       }
 
+      scheduleRender({ overlay: true });
+      return;
+    }
+
+    if (mode.kind === 'laser') {
+      if (mode.pointerId !== e.pointerId) return;
+      const moveTs = performance.now();
+      const nativeEv = e.nativeEvent;
+      const coalesced =
+        typeof nativeEv.getCoalescedEvents === 'function'
+          ? nativeEv.getCoalescedEvents()
+          : [];
+      const events = coalesced.length > 0 ? coalesced : [nativeEv];
+      const rect = containerRef.current?.getBoundingClientRect();
+      for (const ev of events) {
+        const sp = rect
+          ? { x: ev.clientX - rect.left, y: ev.clientY - rect.top }
+          : { x: ev.clientX, y: ev.clientY };
+        const wp = screenToWorld(sp, rt.camera, rt.viewport);
+        const last = rt.laserTrail[rt.laserTrail.length - 1];
+        if (
+          !last ||
+          last.strokeId !== mode.strokeId ||
+          Math.hypot(wp.x - last.x, wp.y - last.y) >= 1.5 / Math.max(0.25, rt.camera.zoom)
+        ) {
+          rt.laserTrail.push({
+            x: wp.x,
+            y: wp.y,
+            timestamp: moveTs,
+            strokeId: mode.strokeId,
+          });
+        }
+      }
+      rt.laserCursorWorld = worldPt;
+      if (rt.laserTrail.length > 600) {
+        rt.laserTrail.splice(0, rt.laserTrail.length - 600);
+      }
       scheduleRender({ overlay: true });
       return;
     }
@@ -3020,9 +3171,17 @@ export const CanvasViewport = React.forwardRef<
       return;
     }
 
+    if (mode.kind === 'laser') {
+      scheduleRender({ overlay: true });
+      return;
+    }
+
     if (mode.kind === 'erase') {
       const erased = [...mode.erasedIds];
       rt.hiddenDuringErase.clear();
+      if (mode.temporary && ts.activeTool !== 'eraser') {
+        rt.eraserCursorWorld = null;
+      }
       rt.lastDrawTimestamp = performance.now();
       if (!cancelled && erased.length > 0) {
         const cmd = createDeleteWithConnectorsCommand(rt.doc, erased, 'Erase');
@@ -3364,6 +3523,7 @@ export const CanvasViewport = React.forwardRef<
     const nativePointerType = (e.nativeEvent as unknown as { pointerType?: string }).pointerType;
     const now = performance.now();
     if (
+      now < rt.suppressNextContextMenuUntil ||
       rt.interaction.kind !== 'idle' ||
       nativePointerType === 'pen' ||
       nativePointerType === 'touch' ||
@@ -3463,8 +3623,9 @@ export const CanvasViewport = React.forwardRef<
         if (e.pointerType === 'pen') {
           rt.lastPenTimestamp = performance.now();
         }
-        if (rt.eraserCursorWorld) {
+        if (rt.eraserCursorWorld || rt.laserCursorWorld) {
           rt.eraserCursorWorld = null;
+          rt.laserCursorWorld = null;
           scheduleRender({ overlay: true });
         }
       }}

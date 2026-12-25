@@ -6,7 +6,9 @@ import {
   Clipboard,
   Copy,
   Download,
+  FileCode2,
   Group,
+  Image as ImageIcon,
   Lock,
   Maximize,
   RotateCcw,
@@ -19,6 +21,7 @@ import {
 import type { CanvasContextMenuEvent } from '../../engine';
 import { getCanvasController } from '../../store/canvasBridge';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { copySelectionAsPng, copySelectionAsSvg } from '../../utils/clipboardExport';
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu';
 
 interface CanvasContextMenuProps {
@@ -64,6 +67,18 @@ export function CanvasContextMenu({ event, onClose }: CanvasContextMenuProps) {
           icon: <Copy size={13} />,
           shortcut: 'Ctrl+C',
           onSelect: () => controller?.copySelected(),
+        },
+        {
+          id: 'copy-png',
+          label: 'Copy as PNG',
+          icon: <ImageIcon size={13} />,
+          onSelect: () => void copySelectionAsPng(activeDocument, event.selectedIds),
+        },
+        {
+          id: 'copy-svg',
+          label: 'Copy as SVG',
+          icon: <FileCode2 size={13} />,
+          onSelect: () => void copySelectionAsSvg(activeDocument, event.selectedIds),
         },
         {
           id: 'duplicate',

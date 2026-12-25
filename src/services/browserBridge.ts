@@ -1025,7 +1025,7 @@ export function createBrowserTesseraAPI(
 
       async reset() {
         state.settings = {
-          ...DEFAULT_APP_SETTINGS,
+          ...(JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS)) as AppSettings),
           storageLocation: 'browser://localStorage/Tessera',
         };
         commit();
@@ -1103,13 +1103,17 @@ export function createBrowserTesseraAPI(
           maximizedListeners.delete(callback);
         };
       },
+      onBeforeClose() {
+        return () => {};
+      },
+      async confirmClose() {},
     },
 
     system: {
       async getInfo() {
         return {
           platform: 'web',
-          appVersion: '0.1.3',
+          appVersion: '0.1.8',
           storageLocation: state.settings.storageLocation,
           isPackaged: false,
           runtime: 'browser',
@@ -1119,6 +1123,31 @@ export function createBrowserTesseraAPI(
         if (typeof window !== 'undefined') {
           window.open(url, '_blank', 'noopener,noreferrer');
         }
+      },
+      async consumePendingOpenFiles() {
+        return [];
+      },
+      onOpenFile() {
+        return () => {};
+      },
+      async writeClipboardPng(pngBytes) {
+        if (
+          typeof navigator === 'undefined' ||
+          !navigator.clipboard?.write ||
+          typeof ClipboardItem === 'undefined'
+        ) {
+          throw new Error('Clipboard image writing is not supported in this browser.');
+        }
+        const copy = new Uint8Array(pngBytes.byteLength);
+        copy.set(pngBytes);
+        const blob = new Blob([copy.buffer], { type: 'image/png' });
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      },
+      async writeClipboardText(text) {
+        if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+          throw new Error('Clipboard text writing is not supported in this browser.');
+        }
+        await navigator.clipboard.writeText(text);
       },
     },
   };

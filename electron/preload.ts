@@ -143,12 +143,43 @@ const api: TesseraAPI = {
         );
       };
     },
+    onBeforeClose: (callback) => {
+      const listener = () => {
+        callback();
+      };
+      ipcRenderer.on(IPC_CHANNELS.WINDOW_BEFORE_CLOSE_EVENT, listener);
+      return () => {
+        ipcRenderer.removeListener(
+          IPC_CHANNELS.WINDOW_BEFORE_CLOSE_EVENT,
+          listener,
+        );
+      };
+    },
+    confirmClose: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CONFIRM_CLOSE),
   },
 
   system: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_GET_INFO),
     openExternal: (url) =>
       ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_OPEN_EXTERNAL, url),
+    consumePendingOpenFiles: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_CONSUME_PENDING_FILES),
+    onOpenFile: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, filePath: string) => {
+        callback(filePath);
+      };
+      ipcRenderer.on(IPC_CHANNELS.SYSTEM_OPEN_FILE_EVENT, listener);
+      return () => {
+        ipcRenderer.removeListener(
+          IPC_CHANNELS.SYSTEM_OPEN_FILE_EVENT,
+          listener,
+        );
+      };
+    },
+    writeClipboardPng: (pngBytes) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_WRITE_CLIPBOARD_PNG, pngBytes),
+    writeClipboardText: (text) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_WRITE_CLIPBOARD_TEXT, text),
   },
 };
 

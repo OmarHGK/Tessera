@@ -14,6 +14,12 @@ files:
   - "!dist-electron/**/*.map"
   - "!node_modules/**/*"
 asar: true
+fileAssociations:
+  - ext: tessera
+    name: Tessera Board
+    description: Tessera Infinite Canvas Board Document
+    icon: build/icon.ico
+    role: Editor
 win:
   icon: build/icon.ico
   target:

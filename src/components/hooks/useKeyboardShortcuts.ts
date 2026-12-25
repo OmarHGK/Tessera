@@ -3,8 +3,14 @@ import { importImageToBoard } from '../../export';
 import { getTesseraAPI } from '../../services/tesseraClient';
 import { getCanvasController } from '../../store/canvasBridge';
 import { useLibraryStore } from '../../store/libraryStore';
+import { useSettingsStore } from '../../store/settingsStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import type { ShortcutAction } from '../../types/settings';
 import type { ToolId } from '../../types/tools';
+import {
+  findMatchingShortcutAction,
+  matchesShortcutEvent,
+} from '../../utils/shortcuts';
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -13,6 +19,28 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   return false;
 }
+
+const TOOL_ACTION_MAP: Partial<Record<ShortcutAction, ToolId>> = {
+  'tool.select': 'select',
+  'tool.hand': 'hand',
+  'tool.lasso': 'lasso',
+  'tool.eraser': 'eraser',
+  'tool.laser': 'laser',
+  'tool.ballpoint': 'ballpoint',
+  'tool.fountain': 'fountain',
+  'tool.pencil': 'pencil',
+  'tool.mechanical-pencil': 'mechanical-pencil',
+  'tool.marker': 'marker',
+  'tool.highlighter': 'highlighter',
+  'tool.brush': 'brush',
+  'tool.text': 'text',
+  'tool.shape': 'shape',
+  'tool.line': 'line',
+  'tool.arrow': 'arrow',
+  'tool.connector': 'connector',
+  'tool.node': 'node',
+  'tool.container': 'container',
+};
 
 interface UseKeyboardShortcutsOptions {
   searchInputRef: React.RefObject<HTMLInputElement | null>;
@@ -24,12 +52,12 @@ export function useKeyboardShortcuts({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const ws = useWorkspaceStore.getState();
-
-      // Always allow Ctrl+S save & Ctrl+K search even from non-modal inputs
+      const shortcuts = useSettingsStore.getState().settings.shortcuts;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
-      if (mod && key === 'k') {
+      // Always allow search & save shortcuts even from non-modal inputs
+      if (matchesShortcutEvent(e, shortcuts['file.search'])) {
         e.preventDefault();
         if (!ws.sidebarOpen) ws.setSidebarOpen(true);
         requestAnimationFrame(() => {
@@ -39,9 +67,9 @@ export function useKeyboardShortcuts({
         return;
       }
 
-      if (mod && key === 's') {
+      if (matchesShortcutEvent(e, shortcuts['file.save'])) {
         e.preventDefault();
-        void ws.flushSave();
+        void Promise.allSettled([ws.flushSave(), ws.flushPendingSettings()]);
         return;
       }
 
@@ -55,110 +83,136 @@ export function useKeyboardShortcuts({
         return;
       }
 
-      const controller = getCanvasController();
-
-      // Focus mode
-      if (e.key === 'F11') {
+      // `?` opens the live Keyboard Shortcuts cheatsheet
+      if (e.key === '?' && !mod && !e.altKey) {
         e.preventDefault();
-        ws.toggleFocusMode();
+        ws.openModal('shortcuts');
         return;
       }
 
-      // Modifier shortcuts
-      if (mod) {
-        if (key === 'z' && !e.shiftKey) {
-          e.preventDefault();
-          controller?.undo();
+      const controller = getCanvasController();
+      const matchedAction = findMatchingShortcutAction(e, shortcuts);
+
+      if (matchedAction) {
+        // Keep `edit.paste` unhandled so the native `paste` listener fires cleanly
+        if (matchedAction === 'edit.paste') {
           return;
         }
-        if (key === 'y' || (key === 'z' && e.shiftKey)) {
+
+        const matchedTool = TOOL_ACTION_MAP[matchedAction];
+        if (matchedTool) {
+          e.preventDefault();
+          ws.setActiveTool(matchedTool);
+          return;
+        }
+
+        switch (matchedAction) {
+          case 'edit.undo':
+            e.preventDefault();
+            controller?.undo();
+            return;
+          case 'edit.redo':
+            e.preventDefault();
+            controller?.redo();
+            return;
+          case 'edit.copy':
+            if (ws.selectedObjectIds.length > 0) {
+              e.preventDefault();
+              controller?.copySelected();
+            }
+            return;
+          case 'edit.duplicate':
+            e.preventDefault();
+            controller?.duplicateSelected();
+            return;
+          case 'edit.delete':
+            if (ws.selectedObjectIds.length > 0) {
+              e.preventDefault();
+              controller?.deleteSelected();
+            }
+            return;
+          case 'edit.selectAll':
+            e.preventDefault();
+            controller?.selectAll();
+            return;
+          case 'edit.group':
+            e.preventDefault();
+            controller?.groupSelected();
+            return;
+          case 'edit.ungroup':
+            e.preventDefault();
+            controller?.ungroupSelected();
+            return;
+          case 'view.zoomIn':
+            e.preventDefault();
+            controller?.zoomIn();
+            return;
+          case 'view.zoomOut':
+            e.preventDefault();
+            controller?.zoomOut();
+            return;
+          case 'view.zoomReset':
+            e.preventDefault();
+            controller?.resetView();
+            return;
+          case 'view.fitContent':
+            e.preventDefault();
+            controller?.fitToContent();
+            return;
+          case 'view.toggleSidebar':
+            e.preventDefault();
+            ws.toggleSidebar();
+            return;
+          case 'view.toggleInspector':
+            e.preventDefault();
+            ws.toggleInspector();
+            return;
+          case 'view.focusMode':
+            e.preventDefault();
+            ws.toggleFocusMode();
+            return;
+          case 'file.newBoard':
+            e.preventDefault();
+            void (async () => {
+              const lib = useLibraryStore.getState();
+              let nbId =
+                lib.activeNotebookId ?? lib.tree.notebooks[0]?.notebook.id;
+              if (!nbId) {
+                const nb = await lib.createNotebook({
+                  name: 'Workspace',
+                  icon: 'compass',
+                  accentColor: '#2563EB',
+                });
+                nbId = nb.id;
+              }
+              const meta = await lib.createBoard({
+                notebookId: nbId,
+                sectionId: lib.activeSectionId,
+                title: 'Untitled Board',
+              });
+              await useWorkspaceStore.getState().openBoard(meta.id);
+            })();
+            return;
+          case 'file.export':
+            e.preventDefault();
+            if (ws.activeDocument) {
+              ws.openExportModal({ initialTab: 'pdf' });
+            }
+            return;
+        }
+      }
+
+      // Secondary non-conflicting fallbacks
+      if (mod) {
+        if (key === 'z' && e.shiftKey) {
           e.preventDefault();
           controller?.redo();
           return;
         }
-        if (key === 'c') {
-          if (ws.selectedObjectIds.length > 0) {
-            e.preventDefault();
-            controller?.copySelected();
-          }
-          return;
-        }
-        if (key === 'd') {
-          e.preventDefault();
-          controller?.duplicateSelected();
-          return;
-        }
-        if (key === 'a') {
-          e.preventDefault();
-          controller?.selectAll();
-          return;
-        }
-        if (key === 'g' && !e.shiftKey) {
-          e.preventDefault();
-          controller?.groupSelected();
-          return;
-        }
-        if (key === 'g' && e.shiftKey) {
-          e.preventDefault();
-          controller?.ungroupSelected();
-          return;
-        }
-        if (key === 'n' && !e.shiftKey) {
-          e.preventDefault();
-          void (async () => {
-            const lib = useLibraryStore.getState();
-            let nbId =
-              lib.activeNotebookId ?? lib.tree.notebooks[0]?.notebook.id;
-            if (!nbId) {
-              const nb = await lib.createNotebook({
-                name: 'Workspace',
-                icon: 'compass',
-                accentColor: '#2563EB',
-              });
-              nbId = nb.id;
-            }
-            const meta = await lib.createBoard({
-              notebookId: nbId,
-              sectionId: lib.activeSectionId,
-              title: 'Untitled Board',
-            });
-            await useWorkspaceStore.getState().openBoard(meta.id);
-          })();
-          return;
-        }
-        if (key === 'e') {
+        if (key === 'e' && !e.shiftKey) {
           e.preventDefault();
           if (ws.activeDocument) {
             ws.openExportModal({ initialTab: 'pdf' });
-          }
-          return;
-        }
-        if (e.key === '=' || e.key === '+') {
-          e.preventDefault();
-          controller?.zoomIn();
-          return;
-        }
-        if (e.key === '-') {
-          e.preventDefault();
-          controller?.zoomOut();
-          return;
-        }
-        if (e.key === '0') {
-          e.preventDefault();
-          controller?.resetView();
-          return;
-        }
-        if (e.key === '1') {
-          e.preventDefault();
-          controller?.fitToContent();
-          return;
-        }
-        if (e.code === 'Backslash' || e.key === '\\' || e.key === '|') {
-          e.preventDefault();
-          if (e.shiftKey) {
-            ws.toggleInspector();
-          } else {
-            ws.toggleSidebar();
           }
           return;
         }
@@ -181,35 +235,16 @@ export function useKeyboardShortcuts({
 
       if (e.altKey) return;
 
-      // Single-key tool & canvas shortcuts
-      const toolKeyMap: Record<string, ToolId> = {
-        v: 'select',
-        h: 'hand',
-        l: 'lasso',
-        e: 'eraser',
+      // Legacy single-key pen aliases (only when unbound by user shortcuts)
+      const legacyPenAliases: Record<string, ToolId> = {
         p: 'ballpoint',
-        '1': 'ballpoint',
-        '2': 'fountain',
-        '3': 'pencil',
-        '4': 'mechanical-pencil',
         m: 'marker',
-        '5': 'marker',
-        '6': 'highlighter',
         b: 'brush',
-        '7': 'brush',
-        t: 'text',
-        r: 'shape',
-        i: 'line',
-        a: 'arrow',
-        c: 'connector',
-        n: 'node',
-        f: 'container',
       };
-
-      const matchedTool = toolKeyMap[key];
-      if (matchedTool) {
+      const legacyTool = legacyPenAliases[key];
+      if (legacyTool) {
         e.preventDefault();
-        ws.setActiveTool(matchedTool);
+        ws.setActiveTool(legacyTool);
         return;
       }
 

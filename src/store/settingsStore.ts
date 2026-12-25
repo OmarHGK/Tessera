@@ -16,12 +16,14 @@ import {
 import {
   createDefaultPenPinnedColors,
   DEFAULT_PEN_PINNED_COLORS,
+  INK_TOOLS,
   MAX_PEN_PINNED_COLORS,
   MIN_PEN_PINNED_COLORS,
   normalizeHexColor,
   sanitizePenPinnedColors,
   sanitizePenPinnedColorsForTool,
   type PenPinnedColorsMap,
+  type PenToolSettings,
 } from '../types/tools';
 import {
   createId,
@@ -29,7 +31,10 @@ import {
   normalizePaperTemplateBackground,
   stripPaperLayoutFromBackground,
 } from '../utils/documentFactory';
-import { useWorkspaceStore } from './workspaceStore';
+import {
+  registerSettingsPatchPersister,
+  useWorkspaceStore,
+} from './workspaceStore';
 
 export type ResolvedTheme = 'light' | 'dark';
 
@@ -66,12 +71,76 @@ function normalizeClientSettings(raw: AppSettings): AppSettings {
     raw?.defaultPaperBackground,
     DEFAULT_PAPER_BACKGROUND,
   );
+
+  const penDefaults = {} as Record<InkToolPreset, PenToolSettings>;
+  for (const tool of INK_TOOLS) {
+    const defPen = DEFAULT_APP_SETTINGS.penDefaults[tool];
+    const rawPen = raw?.penDefaults?.[tool];
+    penDefaults[tool] = {
+      ...defPen,
+      ...(rawPen ?? {}),
+      pressureCurve: {
+        ...defPen.pressureCurve,
+        ...(rawPen?.pressureCurve ?? {}),
+      },
+      taper: {
+        ...defPen.taper,
+        ...(rawPen?.taper ?? {}),
+      },
+    };
+  }
+
+  const defTd = DEFAULT_APP_SETTINGS.toolDefaults;
+  const rawTd = raw?.toolDefaults;
+
   return {
     ...DEFAULT_APP_SETTINGS,
     ...raw,
     canvasDefaults: {
       ...DEFAULT_APP_SETTINGS.canvasDefaults,
       ...(raw?.canvasDefaults ?? {}),
+    },
+    penDefaults,
+    toolDefaults: {
+      ...defTd,
+      ...(rawTd ?? {}),
+      eraser: { ...defTd.eraser, ...(rawTd?.eraser ?? {}) },
+      laser: { ...defTd.laser, ...(rawTd?.laser ?? {}) },
+      shape: { ...defTd.shape, ...(rawTd?.shape ?? {}) },
+      line: { ...defTd.line, ...(rawTd?.line ?? {}) },
+      arrow: { ...defTd.arrow, ...(rawTd?.arrow ?? {}) },
+      connector: { ...defTd.connector, ...(rawTd?.connector ?? {}) },
+      node: { ...defTd.node, ...(rawTd?.node ?? {}) },
+      text: { ...defTd.text, ...(rawTd?.text ?? {}) },
+      container: { ...defTd.container, ...(rawTd?.container ?? {}) },
+    },
+    pressureSensitivity: {
+      ...DEFAULT_APP_SETTINGS.pressureSensitivity,
+      ...(raw?.pressureSensitivity ?? {}),
+      globalCurve: {
+        ...DEFAULT_APP_SETTINGS.pressureSensitivity.globalCurve,
+        ...(raw?.pressureSensitivity?.globalCurve ?? {}),
+      },
+    },
+    shortcuts: {
+      ...DEFAULT_APP_SETTINGS.shortcuts,
+      ...(raw?.shortcuts ?? {}),
+    },
+    backupSettings: {
+      ...DEFAULT_APP_SETTINGS.backupSettings,
+      ...(raw?.backupSettings ?? {}),
+    },
+    exportPreferences: {
+      ...DEFAULT_APP_SETTINGS.exportPreferences,
+      ...(raw?.exportPreferences ?? {}),
+    },
+    sidebarBehavior: {
+      ...DEFAULT_APP_SETTINGS.sidebarBehavior,
+      ...(raw?.sidebarBehavior ?? {}),
+    },
+    zoomBehavior: {
+      ...DEFAULT_APP_SETTINGS.zoomBehavior,
+      ...(raw?.zoomBehavior ?? {}),
     },
     defaultBackground: stripPaperLayoutFromBackground(
       boardDefault ?? DEFAULT_BOARD_BACKGROUND,
@@ -183,9 +252,11 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
       const updated = normalizeClientSettings(rawUpdated);
       const resolvedTheme = applyThemeToDocument(updated.appTheme);
       set({ settings: updated, resolvedTheme });
-      useWorkspaceStore
-        .getState()
-        .hydratePenPinnedColors(updated.penPinnedColors);
+      if (patch.penPinnedColors !== undefined) {
+        useWorkspaceStore
+          .getState()
+          .hydratePenPinnedColors(updated.penPinnedColors);
+      }
       return updated;
     } catch (err) {
       const message =
@@ -220,7 +291,7 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
       const reset = normalizeClientSettings(rawReset);
       const resolvedTheme = applyThemeToDocument(reset.appTheme);
       set({ settings: reset, resolvedTheme });
-      useWorkspaceStore.getState().hydratePenPinnedColors(reset.penPinnedColors);
+      useWorkspaceStore.getState().hydrateFromSettings(reset);
       return reset;
     } catch (err) {
       const message =
@@ -393,3 +464,8 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     }
   },
 }));
+
+// Register debounced settings patch persistence from workspaceStore without circular imports
+registerSettingsPatchPersister((patch) =>
+  useSettingsStore.getState().updateSettings(patch),
+);
